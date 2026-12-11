@@ -1,0 +1,50 @@
+name: VPS smoke test
+on:
+  push:
+    branches: [vps-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Syntax, health, cache and search
+        run: |
+          python -m py_compile server.py
+          python - <<'PY'
+          import os, tempfile
+          from unittest.mock import patch, Mock
+          with tempfile.TemporaryDirectory() as d:
+              os.environ['CACHE_DB'] = d + '/test.sqlite3'
+              os.environ['MSX_API_TOKEN'] = 'test-only'
+              import server
+              client = server.app.test_client()
+              assert client.get('/health').status_code == 200
+              assert client.get('/input?input=test').status_code == 401
+              fixture = '<ul class="items with_spacer"><li class="item"><div class="title"><a href="/film">Sample</a></div><div class="year">2020</div><div class="rating">7.5</div></li></ul>'
+              response = Mock(text=fixture)
+              with patch('server.requests.get', return_value=response):
+                  first = client.get('/input', query_string={'input':'first','token':'test-only'})
+                  second = client.get('/input', query_string={'input':'second','token':'test-only'})
+              assert first.status_code == second.status_code == 200
+              a = first.json['items'][0]['action']
+              b = second.json['items'][0]['action']
+              assert a != b
+              assert server.cache_get(int(a.split('/search/')[1].split('.')[0]))
+              print('Health, token, fixture parsing and independent cache: PASS')
+              live = client.get('/input', query_string={'input':'Гамлет','token':'test-only'})
+              print('Live metadata search HTTP:', live.status_code)
+              assert live.status_code == 200, 'Live source request failed'
+              items = [i for i in live.json.get('items', []) if i.get('action')]
+              print('Live result count:', len(items))
+              for item in items[:5]:
+                  print(item.get('title'), item.get('titleFooter'))
+              assert items, 'No matching HTML results'
+          PY
