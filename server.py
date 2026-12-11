@@ -3,10 +3,14 @@ import logging
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit, urlencode
+from contextlib import contextmanager, closing
+import sqlite3
+import json
+import hmac
 import threading
 import time
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 import re
 import os
 
@@ -16,11 +20,60 @@ app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
 
-# Кэш поиска (id -> ссылка на фильм)
-search_cache = {}
+# One Gunicorn worker; threads share bounded browser slots.
+DB_PATH = os.environ.get("CACHE_DB", "cache.sqlite3")
+SEARCH_TTL = 3600
+RESULT_TTL = 300
+JOB_TTL = 180
+MAX_RESULTS = 100
+browser_slots = threading.BoundedSemaphore(int(os.environ.get("MAX_BROWSER_JOBS", "1")))
+job_lock = threading.Lock()
+API_TOKEN = os.environ.get("MSX_API_TOKEN", "")
+BASE_URL = os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "http://127.0.0.1:5000"
+if not BASE_URL.startswith(("http://", "https://")):
+    BASE_URL = "https://" + BASE_URL
+BASE_URL = BASE_URL.rstrip("/")
 
-# Кэш парсинга (id -> статус и данные)
-parsing_cache = {}
+@contextmanager
+def database():
+    with closing(sqlite3.connect(DB_PATH, timeout=5)) as db:
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS movies (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, expires REAL NOT NULL, status TEXT, data TEXT, updated REAL)")
+            yield db
+
+def cache_movie(url):
+    with database() as db:
+        return db.execute("INSERT INTO movies (url, expires) VALUES (?, ?)", (url, time.time() + SEARCH_TTL)).lastrowid
+
+def cache_get(movie_id):
+    with database() as db:
+        row = db.execute("SELECT url, status, data, updated FROM movies WHERE id=? AND expires>?", (movie_id, time.time())).fetchone()
+    if not row:
+        return None
+    url, status, data, updated = row
+    if updated is not None and time.time() - updated > (JOB_TTL if status == "parsing" else RESULT_TTL):
+        status, data = None, None
+    return {"url": url, "status": status, "data": json.loads(data) if data else None}
+
+def set_status(movie_id, status, data=None):
+    with database() as db:
+        db.execute("UPDATE movies SET status=?, data=?, updated=? WHERE id=?", (status, json.dumps(data) if data else None, time.time(), movie_id))
+
+def action_url(path, **params):
+    if API_TOKEN:
+        params["token"] = API_TOKEN
+    return BASE_URL + path + ("?" + urlencode(params) if params else "")
+
+@app.before_request
+def require_token():
+    if API_TOKEN and request.endpoint != "health_check":
+        if not hmac.compare_digest(request.args.get("token", "").encode(), API_TOKEN.encode()):
+            return jsonify({"error": "Unauthorized"}), 401
+
+def retry_panel(movie_id, message):
+    return jsonify({"type": "list", "headline": message, "items": [
+        {"title": "Повторить", "action": "panel:" + action_url("/video.json", id=movie_id)}
+    ]})
 
 def get_domain():
     today = datetime.today()
@@ -37,7 +90,6 @@ def clean_title(title):
 def scrape_movie_async(url, movie_id):
     """Асинхронный парсинг фильма"""
     logger.info(f"[ASYNC-PARSING] Начат парсинг фильма {movie_id}: {url}")
-    parsing_cache[movie_id] = {"status": "parsing", "data": None}
     
     m3u8_requests = []
     title = "Фильм"
@@ -46,8 +98,8 @@ def scrape_movie_async(url, movie_id):
         with sync_playwright() as p:
             browser = p.chromium.launch(
                 headless=True,
+                chromium_sandbox=True,
                 args=[
-                    '--no-sandbox',
                     '--disable-dev-shm-usage',
                     '--disable-gpu'
                 ]
@@ -64,8 +116,11 @@ def scrape_movie_async(url, movie_id):
 
             page.on("request", handle_request)
 
-            page.goto(url, timeout=60000)
-            page.wait_for_load_state("networkidle")
+            page.goto(url, timeout=30000, wait_until="domcontentloaded")
+            try:
+                page.wait_for_load_state("load", timeout=8000)
+            except PlaywrightTimeout:
+                logger.info("Page load timeout; continuing with available DOM")
 
             # Проверка DOM <video src>
             video_tags = page.query_selector_all("video[src]")
@@ -75,7 +130,7 @@ def scrape_movie_async(url, movie_id):
                     logger.info(f"[MOVIE-DOM] Найден src в <video>: {src}")
                     m3u8_requests.append(src)
 
-            time.sleep(1)
+            page.wait_for_timeout(1000)
             title = clean_title(page.title() or "Фильм")
             browser.close()
 
@@ -83,27 +138,36 @@ def scrape_movie_async(url, movie_id):
         unique_links = list(dict.fromkeys(m3u8_requests))
         
         if unique_links:
-            parsing_cache[movie_id] = {
-                "status": "completed", 
-                "data": {
-                    "title": title,
-                    "links": unique_links
-                }
-            }
+            set_status(movie_id, "completed", {"title": title, "links": unique_links})
             logger.info(f"[ASYNC-PARSING] Парсинг {movie_id} завершен успешно: {len(unique_links)} ссылок")
         else:
-            parsing_cache[movie_id] = {"status": "failed", "data": None}
+            set_status(movie_id, "failed")
             logger.warning(f"[ASYNC-PARSING] Парсинг {movie_id} завершен, но ссылки не найдены")
             
     except Exception as e:
         logger.error(f"[ASYNC-PARSING] Ошибка парсинга {movie_id}: {e}")
-        parsing_cache[movie_id] = {"status": "failed", "data": None}
+        set_status(movie_id, "failed")
 
 def start_async_parsing(url, movie_id):
-    """Запуск парсинга в отдельном потоке"""
-    thread = threading.Thread(target=scrape_movie_async, args=(url, movie_id))
-    thread.daemon = True
-    thread.start()
+    with job_lock:
+        entry = cache_get(movie_id)
+        if not entry or entry["status"] in ("parsing", "completed"):
+            return False
+        if not browser_slots.acquire(blocking=False):
+            return False
+        def run():
+            try:
+                scrape_movie_async(url, movie_id)
+            finally:
+                browser_slots.release()
+        try:
+            set_status(movie_id, "parsing")
+            threading.Thread(target=run, daemon=True).start()
+        except Exception:
+            browser_slots.release()
+            set_status(movie_id, "failed")
+            raise
+        return True
 
 # --- Root endpoint ---
 @app.route("/")
@@ -122,27 +186,27 @@ def health_check():
 # --- /input: поиск фильмов ---
 @app.route("/input", methods=["GET", "POST"])
 def input_handler():
-    global search_cache, parsing_cache
-    search_cache.clear()
-    parsing_cache.clear()
+    with database() as db:
+        db.execute("DELETE FROM movies WHERE expires <= ?", (time.time(),))
 
     input_text = request.args.get("input", "") or request.form.get("input", "")
     logger.info(f"[INPUT] Получен ввод: {input_text}")
 
-    if not input_text:
+    input_text = input_text.strip()
+    if not input_text or len(input_text) > 200:
         return jsonify({"error": "Нет параметра input"}), 400
 
     domain = get_domain()
-    search_url = f"{domain}/search?query={input_text}"
+    search_url = f"{domain}/search"
     headers = {"User-Agent": "Mozilla/5.0"}
 
     films = []
     try:
-        resp = requests.get(search_url, headers=headers, timeout=10)
+        resp = requests.get(search_url, params={"query": input_text}, headers=headers, timeout=(3, 10))
         resp.raise_for_status()
         soup = BeautifulSoup(resp.text, "html.parser")
 
-        for idx, item in enumerate(soup.select("ul.items.with_spacer li.item"), start=1):
+        for idx, item in enumerate(soup.select("ul.items.with_spacer li.item", limit=MAX_RESULTS), start=1):
             a_tag = item.select_one(".title a")
             poster_img = item.select_one(".poster img")
             year_el = item.select_one(".year")
@@ -161,16 +225,18 @@ def input_handler():
 
             try:
                 rating_val = float(rating.replace(",", "."))
-            except:
+            except (TypeError, ValueError):
                 rating_val = 0.0
 
             footer_parts = [p for p in [year, quality, rating] if p]
             footer = ", ".join(footer_parts)
 
-            search_cache[idx] = link
+            if urlsplit(link).netloc != urlsplit(domain).netloc or urlsplit(link).scheme != "https":
+                continue
+            movie_id = cache_movie(link)
 
             films.append({
-                "id": idx,
+                "id": movie_id,
                 "title": title,
                 "image": poster,
                 "titleFooter": footer,
@@ -178,14 +244,11 @@ def input_handler():
             })
     except Exception as e:
         logger.error(f"Ошибка при поиске: {e}")
+        return jsonify({"error": "Источник временно недоступен"}), 502
 
     # сортировка по убыванию рейтинга
     films_sorted = sorted(films, key=lambda x: x["rating_val"], reverse=True)
 
-    # Получаем домен Railway из переменной окружения или используем fallback
-    base_url = os.environ.get("RENDER_EXTERNAL_URL", "localhost:5000")
-    if not base_url.startswith("http"):
-        base_url = f"https://{base_url}"
 
     # готовим JSON
     items = []
@@ -194,7 +257,7 @@ def input_handler():
             "title": f["title"],
             "image": f["image"],
             "titleFooter": f["titleFooter"],
-            "action": f"panel:{base_url}/search/{f['id']}.json"
+            "action": "panel:" + action_url(f"/search/{f['id']}.json")
         })
 
     response = {
@@ -211,8 +274,7 @@ def input_handler():
         "items": items or [{
             "title": "Ничего не найдено",
             "image": "https://via.placeholder.com/160x240",
-            "titleFooter": "",
-            "action": f"panel:{base_url}/search/0.json"
+            "titleFooter": ""
         }]
     }
     return jsonify(response)
@@ -220,13 +282,13 @@ def input_handler():
 # --- /search/<id>.json: данные о фильме + запуск парсинга ---
 @app.route("/search/<int:item_id>.json")
 def search_film_details(item_id):
-    link = search_cache.get(item_id)
-    if not link:
+    entry = cache_get(item_id)
+    if not entry:
         return jsonify({"error": "Фильм не найден"}), 404
 
     # Запускаем асинхронный парсинг
-    if item_id not in parsing_cache:
-        logger.info(f"[ASYNC] Запуск парсинга для фильма {item_id}")
+    link = entry["url"]
+    if not entry["status"]:
         start_async_parsing(link, item_id)
 
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -277,10 +339,6 @@ def search_film_details(item_id):
     description = soup.select_one('div.body[itemprop="description"]')
     description = description.get_text(strip=True) if description else "Описание отсутствует"
 
-    # Получаем базовый URL
-    base_url = os.environ.get("RENDER_EXTERNAL_URL", "localhost:5000")
-    if not base_url.startswith("http"):
-        base_url = f"https://{base_url}"
 
     # JSON в формате pages с новым action
     response = {
@@ -301,7 +359,7 @@ def search_film_details(item_id):
                         "image": poster,
                         "imageFiller": "cover",
                         "imageWidth": 4,
-                        "action": f"panel:{base_url}/video.json?id={item_id}"
+                        "action": "panel:" + action_url("/video.json", id=item_id)
                     }
                 ]
             }
@@ -317,18 +375,18 @@ def video_handler():
         return jsonify({"error": "Не указан параметр id"}), 400
 
     # Проверяем статус парсинга
-    parse_status = parsing_cache.get(item_id)
+    parse_status = cache_get(item_id)
     if not parse_status:
         logger.warning(f"[VIDEO] Парсинг для {item_id} не найден")
         return jsonify({"error": "Парсинг не найден"}), 404
 
+    if parse_status["status"] is None or parse_status["status"] == "failed":
+        start_async_parsing(parse_status["url"], item_id)
+        return retry_panel(item_id, "Подготовка видео. Повторите через несколько секунд")
+
     if parse_status["status"] == "parsing":
         logger.info(f"[VIDEO] Парсинг {item_id} ещё в процессе")
-        return jsonify({"error": "Парсинг в процессе"}), 202
-
-    if parse_status["status"] == "failed":
-        logger.warning(f"[VIDEO] Парсинг {item_id} завершился с ошибкой")
-        return jsonify({"error": "Парсинг завершился с ошибкой"}), 500
+        return retry_panel(item_id, "Подготовка видео. Повторите через несколько секунд")
 
     if parse_status["status"] == "completed":
         data = parse_status["data"]
@@ -362,19 +420,15 @@ def video_handler():
 
     return jsonify({"error": "Неизвестный статус парсинга"}), 500
 
-def start_async_parsing(url, movie_id):
-    """Запуск парсинга в отдельном потоке"""
-    thread = threading.Thread(target=scrape_movie_async, args=(url, movie_id))
-    thread.daemon = True
-    thread.start()
-
 @app.after_request
 def after_request(response):
-    response.headers.add("Access-Control-Allow-Origin", "*")
+    response.headers.add("Access-Control-Allow-Origin", os.environ.get("CORS_ORIGIN", "*"))
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
     response.headers.add("Access-Control-Allow-Headers", "Content-Type")
     response.headers.add("Access-Control-Allow-Methods", "GET,POST")
     return response
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+    app.run(host="127.0.0.1", port=port)
