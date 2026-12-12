@@ -162,6 +162,10 @@ jobs:
                   httpd.server_close()
           PY
 
+      - name: Install FFmpeg for local HLS decoding
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: End-to-end HLS decoding of generated media
+        run: PYTHONPATH=. python tests/hls_e2e.py
       - name: Gunicorn HTTP deployment smoke test
         run: |
           set -eu
