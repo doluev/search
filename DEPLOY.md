@@ -35,3 +35,7 @@ gunicorn server:app --workers 1 --threads 4 --worker-class gthread --timeout 90 
 ```
 
 Use systemd or equivalent and a TLS reverse proxy. Use only sources and content you are authorized to access. Actual video playback and compatibility with the physical MSX client are not verified. Container and updated dependency verification are tracked in GitHub Actions.
+
+## Individual access
+
+Keep MSX_API_TOKEN private (administrator/legacy account). Create or rotate a guest token using `docker compose exec -T msx flask --app server issue-user NAME`; pass the printed token privately to that guest in their MSX API URL. Revoke using `docker compose exec -T msx flask --app server revoke-user NAME`; list names/statuses with `docker compose exec -T msx flask --app server list-users`. Tokens are stored as SHA-256 hashes, never listed. Rotation preserves the user ID but invalidates the old token immediately on new requests. Guests cannot read other users' search/card IDs or administrative diagnostics. Legacy records belong only to the administrator. Without MSX_API_TOKEN, only the previous anonymous single-user mode is enabled; never expose it publicly. Already-issued external URLs cannot be revoked by this API. Default per-guest limit: 60 API requests/minute, 2 outstanding background tasks; global pool: 1 running and 4 waiting. In-memory queue is not durable; a fresh request after restart can resubmit unfinished work. No shared playback cache across accounts. Use only authorized content.

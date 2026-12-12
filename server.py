@@ -1,4 +1,10 @@
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, g, has_request_context
+from concurrent.futures import ThreadPoolExecutor
+from collections import deque
+import hashlib
+import secrets
+import uuid
+import click
 import logging
 import requests
 from bs4 import BeautifulSoup
@@ -26,7 +32,14 @@ SEARCH_TTL = 3600
 RESULT_TTL = 300
 JOB_TTL = 180
 MAX_RESULTS = 100
-browser_slots = threading.BoundedSemaphore(int(os.environ.get("MAX_BROWSER_JOBS", "1")))
+MAX_BROWSER_JOBS = max(1, int(os.environ.get("MAX_BROWSER_JOBS", "1")))
+MAX_PENDING_JOBS = max(0, int(os.environ.get("MAX_PENDING_JOBS", "4")))
+MAX_USER_JOBS = max(1, int(os.environ.get("MAX_USER_JOBS", "2")))
+USER_REQUEST_LIMIT = max(1, int(os.environ.get("USER_REQUEST_LIMIT", "60")))
+executor = ThreadPoolExecutor(max_workers=MAX_BROWSER_JOBS, thread_name_prefix="browser")
+active_jobs = {}
+rate_lock = threading.Lock()
+request_windows = {}
 job_lock = threading.Lock()
 schema_lock = threading.Lock()
 metrics_lock = threading.Lock()
@@ -47,39 +60,111 @@ def database():
                 columns = {row[1] for row in db.execute("PRAGMA table_info(movies)")}
                 if "search_rating" not in columns:
                     db.execute("ALTER TABLE movies ADD COLUMN search_rating TEXT")
+                if "owner_id" not in columns:
+                    db.execute("ALTER TABLE movies ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'legacy'")
+                if "session_id" not in columns:
+                    db.execute("ALTER TABLE movies ADD COLUMN session_id TEXT")
+                db.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)")
+                db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
                 db.commit()
             yield db
 
-def cache_movie(url, search_rating=None):
+def cache_movie(url, search_rating=None, owner_id="legacy", session_id=None):
     with database() as db:
-        return db.execute("INSERT INTO movies (url, expires, search_rating) VALUES (?, ?, ?)", (url, time.time() + SEARCH_TTL, search_rating)).lastrowid
+        return db.execute("INSERT INTO movies (url, expires, search_rating, owner_id, session_id) VALUES (?, ?, ?, ?, ?)", (url, time.time() + SEARCH_TTL, search_rating, owner_id, session_id)).lastrowid
 
 def cache_get(movie_id):
     with database() as db:
-        row = db.execute("SELECT url, status, data, updated, search_rating FROM movies WHERE id=? AND expires>?", (movie_id, time.time())).fetchone()
+        row = db.execute("SELECT url, status, data, updated, search_rating, owner_id, session_id FROM movies WHERE id=? AND expires>?", (movie_id, time.time())).fetchone()
     if not row:
         return None
-    url, status, data, updated, search_rating = row
-    if updated is not None and time.time() - updated > (JOB_TTL if status == "parsing" else RESULT_TTL):
+    url, status, data, updated, search_rating, owner_id, session_id = row
+    if updated is not None and time.time() - updated > (JOB_TTL if status in ("queued", "parsing") else RESULT_TTL):
         status, data = None, None
-    return {"url": url, "status": status, "data": json.loads(data) if data else None, "search_rating": search_rating}
+    return {"url": url, "status": status, "data": json.loads(data) if data else None, "search_rating": search_rating, "owner_id": owner_id, "session_id": session_id}
 
 def set_status(movie_id, status, data=None):
     with database() as db:
         db.execute("UPDATE movies SET status=?, data=?, updated=? WHERE id=?", (status, json.dumps(data) if data else None, time.time(), movie_id))
 
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+def issue_user(name):
+    name = name.strip()
+    if not name or len(name) > 80:
+        raise ValueError("Invalid user name")
+    token = secrets.token_urlsafe(32)
+    with database() as db:
+        db.execute("INSERT INTO users (id,name,token_hash,enabled) VALUES (?,?,?,1) ON CONFLICT(name) DO UPDATE SET token_hash=excluded.token_hash, enabled=1", (uuid.uuid4().hex, name, token_hash(token)))
+    return token
+
+def revoke_user(name):
+    with database() as db:
+        return bool(db.execute("UPDATE users SET enabled=0 WHERE name=?", (name,)).rowcount)
+
+@app.cli.command("issue-user")
+@click.argument("name")
+def issue_user_command(name):
+    click.echo(issue_user(name))
+
+@app.cli.command("revoke-user")
+@click.argument("name")
+def revoke_user_command(name):
+    if not revoke_user(name):
+        raise click.ClickException("User not found")
+    click.echo("Access revoked")
+
+@app.cli.command("list-users")
+def list_users_command():
+    with database() as db:
+        rows = db.execute("SELECT name, enabled FROM users ORDER BY name").fetchall()
+    for name, enabled in rows:
+        click.echo(name + (" [active]" if enabled else " [revoked]"))
+
 def action_url(path, **params):
-    if API_TOKEN:
-        params["token"] = API_TOKEN
+    token = getattr(g, "access_token", "") if has_request_context() else API_TOKEN
+    if token:
+        params["token"] = token
     return BASE_URL + path + ("?" + urlencode(params) if params else "")
+
+def owned_movie(movie_id):
+    entry = cache_get(movie_id)
+    return entry if entry and entry["owner_id"] == g.owner_id else None
 
 @app.before_request
 def require_token():
-    if request.endpoint == "diagnostic_status" and not API_TOKEN:
-        return jsonify({"error": "Diagnostics disabled without configured token"}), 403
-    if API_TOKEN and request.endpoint != "health_check":
-        if not hmac.compare_digest(request.args.get("token", "").encode(), API_TOKEN.encode()):
+    g.owner_id = "legacy"
+    g.access_token = ""
+    if request.endpoint == "health_check":
+        return
+    token = request.args.get("token", "")
+    if len(token) > 256:
+        return jsonify({"error": "Unauthorized"}), 401
+    is_admin = bool(API_TOKEN and hmac.compare_digest(token.encode(), API_TOKEN.encode()))
+    if API_TOKEN and not is_admin:
+        with database() as db:
+            user = db.execute("SELECT id FROM users WHERE token_hash=? AND enabled=1", (token_hash(token),)).fetchone() if token else None
+        if not user:
             return jsonify({"error": "Unauthorized"}), 401
+        g.owner_id = user[0]
+    elif not API_TOKEN and token:
+        return jsonify({"error": "Unauthorized"}), 401
+    g.access_token = token
+    if request.endpoint == "diagnostic_status" and not is_admin:
+        return jsonify({"error": "Forbidden"}), 403
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler"):
+        now = time.monotonic()
+        with rate_lock:
+            for uid, window in list(request_windows.items()):
+                if not window or window[-1] <= now - 60:
+                    request_windows.pop(uid, None)
+            window = request_windows.setdefault(g.owner_id, deque())
+            while window and window[0] <= now - 60:
+                window.popleft()
+            if len(window) >= USER_REQUEST_LIMIT:
+                return jsonify({"error": "Too many requests"}), 429, {"Retry-After": "60"}
+            window.append(now)
 
 def retry_panel(movie_id, message):
     return jsonify({"type": "list", "headline": message, "items": [
@@ -102,7 +187,7 @@ def clean_title(title):
 
 def scrape_movie_async(url, movie_id):
     """Асинхронный парсинг фильма"""
-    logger.info(f"[ASYNC-PARSING] Начат парсинг фильма {movie_id}: {url}")
+    logger.info(f"[ASYNC-PARSING] Начат парсинг {movie_id}")
     
     m3u8_requests = []
     title = "Фильм"
@@ -122,9 +207,7 @@ def scrape_movie_async(url, movie_id):
             # Перехват сетевых запросов
             def handle_request(request):
                 if ".m3u8" in request.url:
-                    logger.info(f"[MOVIE-ANY] {request.url}")
                     if re.search(r'(master.*\.m3u8$|index.*\.m3u8$)', request.url):
-                        logger.info(f"[MOVIE] Найдено по сети: {request.url}")
                         m3u8_requests.append(request.url)
 
             page.on("request", handle_request)
@@ -140,7 +223,6 @@ def scrape_movie_async(url, movie_id):
             for tag in video_tags:
                 src = tag.get_attribute("src")
                 if src and ".m3u8" in src:
-                    logger.info(f"[MOVIE-DOM] Найден src в <video>: {src}")
                     m3u8_requests.append(src)
 
             page.wait_for_timeout(1000)
@@ -164,20 +246,32 @@ def scrape_movie_async(url, movie_id):
 def start_async_parsing(url, movie_id):
     with job_lock:
         entry = cache_get(movie_id)
-        if not entry or entry["status"] in ("parsing", "completed"):
+        if not entry or entry["status"] == "completed" or movie_id in active_jobs:
             return False
-        if not browser_slots.acquire(blocking=False):
+        owner = entry["owner_id"]
+        if len(active_jobs) >= MAX_BROWSER_JOBS + MAX_PENDING_JOBS:
             return False
+        if sum(uid == owner for uid in active_jobs.values()) >= MAX_USER_JOBS:
+            return False
+        active_jobs[movie_id] = owner
         def run():
             try:
+                current = cache_get(movie_id)
+                if not current:
+                    return
+                set_status(movie_id, "parsing")
                 scrape_movie_async(url, movie_id)
+            except Exception:
+                logger.exception("Background job failed")
+                set_status(movie_id, "failed")
             finally:
-                browser_slots.release()
+                with job_lock:
+                    active_jobs.pop(movie_id, None)
         try:
-            set_status(movie_id, "parsing")
-            threading.Thread(target=run, daemon=True).start()
+            set_status(movie_id, "queued")
+            executor.submit(run)
         except Exception:
-            browser_slots.release()
+            active_jobs.pop(movie_id, None)
             set_status(movie_id, "failed")
             raise
         return True
@@ -203,7 +297,7 @@ def input_handler():
         db.execute("DELETE FROM movies WHERE expires <= ?", (time.time(),))
 
     input_text = request.args.get("input", "") or request.form.get("input", "")
-    logger.info(f"[INPUT] Получен ввод: {input_text}")
+    session_id = uuid.uuid4().hex
 
     input_text = input_text.strip()
     if not input_text or len(input_text) > 200:
@@ -246,7 +340,7 @@ def input_handler():
 
             if urlsplit(link).netloc != urlsplit(domain).netloc or urlsplit(link).scheme != "https":
                 continue
-            movie_id = cache_movie(link, rating or None)
+            movie_id = cache_movie(link, rating or None, g.owner_id, session_id)
 
             films.append({
                 "id": movie_id,
@@ -295,13 +389,13 @@ def input_handler():
 # --- /search/<id>.json: данные о фильме + запуск парсинга ---
 @app.route("/search/<int:item_id>.json")
 def search_film_details(item_id):
-    entry = cache_get(item_id)
+    entry = owned_movie(item_id)
     if not entry:
         return jsonify({"error": "Фильм не найден"}), 404
 
     # Запускаем асинхронный парсинг
     link = entry["url"]
-    if not entry["status"]:
+    if entry["status"] != "completed":
         start_async_parsing(link, item_id)
 
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -389,18 +483,14 @@ def video_handler():
         return jsonify({"error": "Не указан параметр id"}), 400
 
     # Проверяем статус парсинга
-    parse_status = cache_get(item_id)
+    parse_status = owned_movie(item_id)
     if not parse_status:
         logger.warning(f"[VIDEO] Парсинг для {item_id} не найден")
         return jsonify({"error": "Парсинг не найден"}), 404
 
-    if parse_status["status"] is None or parse_status["status"] == "failed":
+    if parse_status["status"] != "completed":
         start_async_parsing(parse_status["url"], item_id)
-        return retry_panel(item_id, "Подготовка видео. Повторите через несколько секунд")
-
-    if parse_status["status"] == "parsing":
-        logger.info(f"[VIDEO] Парсинг {item_id} ещё в процессе")
-        return retry_panel(item_id, "Подготовка видео. Повторите через несколько секунд")
+        return retry_panel(item_id, "Подготовка видео или ожидание очереди. Повторите через несколько секунд")
 
     if parse_status["status"] == "completed":
         data = parse_status["data"]
@@ -440,7 +530,7 @@ def diagnostic_status():
         rows = db.execute("SELECT COALESCE(status, 'new'), COUNT(*) FROM movies WHERE expires > ? GROUP BY status", (time.time(),)).fetchall()
     with metrics_lock:
         counts = dict(metrics)
-    return jsonify({"status": "ok", "uptime_seconds": int(time.monotonic() - started_at), "http": counts, "cache_records_by_stored_status": dict(rows), "browser_job_limit": int(os.environ.get("MAX_BROWSER_JOBS", "1")), "counters_reset_on_restart": True})
+    return jsonify({"status": "ok", "uptime_seconds": int(time.monotonic() - started_at), "http": counts, "cache_records_by_stored_status": dict(rows), "browser_job_limit": MAX_BROWSER_JOBS, "pending_job_limit": MAX_PENDING_JOBS, "counters_reset_on_restart": True})
 
 @app.after_request
 def after_request(response):

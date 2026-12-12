@@ -18,6 +18,8 @@ jobs:
         with:
           python-version: '3.11'
       - run: pip install -r requirements.txt
+      - name: Multi-user isolation and queue
+        run: PYTHONPATH=. python tests/multiuser.py
       - name: Syntax, health, cache and search
         run: |
           python -m py_compile server.py
