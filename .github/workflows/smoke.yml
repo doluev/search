@@ -24,6 +24,10 @@ jobs:
         run: PYTHONPATH=. python tests/reliability.py
       - name: MSX JSON structure and device diagnostics
         run: PYTHONPATH=. python tests/msx_contract.py
+      - name: Series navigation and isolation
+        run: PYTHONPATH=. python tests/series_navigation.py
+      - name: Published series metadata probe
+        run: PYTHONPATH=. python tests/series_probe.py
       - name: Syntax, health, cache and search
         run: |
           python -m py_compile server.py

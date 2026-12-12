@@ -1,4 +1,5 @@
 from flask import Flask, request, jsonify, g, has_request_context
+from series_metadata import parse_series
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 import hashlib
@@ -112,8 +113,12 @@ def save_details(movie_id, details):
 
 def detail_response(details, item_id):
     # The cache contains metadata only. Never persist an access token.
+    series = details.pop("_series", None)
     card = details["pages"][0]["items"][0]
-    card["action"] = "panel:" + action_url("/video.json", id=item_id)
+    if series is not None:
+        card["action"] = "panel:" + action_url(f"/series/{item_id}.json")
+    else:
+        card["action"] = "panel:" + action_url("/video.json", id=item_id)
     return jsonify(details)
 
 def set_status(movie_id, status, data=None):
@@ -186,7 +191,7 @@ def require_token():
     g.access_token = token
     if request.endpoint == "diagnostic_status" and not is_admin:
         return jsonify({"error": "Forbidden"}), 403
-    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler"):
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes"):
         now = time.monotonic()
         with rate_lock:
             for uid, window in list(request_windows.items()):
@@ -455,12 +460,10 @@ def search_film_details(item_id):
     if not entry:
         return jsonify({"error": "Фильм не найден"}), 404
 
-    # Запускаем асинхронный парсинг
     link = entry["url"]
-    if entry["status"] != "completed":
-        start_async_parsing(link, item_id)
-
     if entry["detail_data"] is not None:
+        if entry["detail_data"].get("_series") is None and entry["status"] != "completed":
+            start_async_parsing(link, item_id)
         return detail_response(entry["detail_data"], item_id)
 
     headers = {"User-Agent": "Mozilla/5.0"}
@@ -539,8 +542,39 @@ def search_film_details(item_id):
             }
         ]
     }
+    series = parse_series(soup)
+    if series is not None:
+        response["_series"] = series
     save_details(item_id, response)
+    if series is None and entry["status"] != "completed":
+        start_async_parsing(link, item_id)
     return detail_response(response, item_id)
+
+def series_panel(headline, items):
+    return jsonify({"type":"list","headline":headline,"template":{"type":"button","layout":"0,0,6,1","color":"msx-glass"},"items":items})
+
+@app.route("/series/<int:item_id>.json")
+def series_seasons(item_id):
+    entry = owned_movie(item_id)
+    details = entry.get("detail_data") if entry else None
+    series = details.get("_series") if details else None
+    if series is None:
+        return jsonify({"error":"Сериал не найден"}),404
+    items = [{"title":f"Сезон {season['number']}","titleFooter":f"Серий в каталоге: {len(season['episodes'])}","action":"panel:" + action_url(f"/series/{item_id}/{season['number']}.json")} for season in series["seasons"]]
+    if not items:
+        items = [{"title":"Список сезонов не предоставлен источником"}]
+    return series_panel(details["headline"],items)
+
+@app.route("/series/<int:item_id>/<int:season_number>.json")
+def series_episodes(item_id, season_number):
+    entry = owned_movie(item_id)
+    details = entry.get("detail_data") if entry else None
+    series = details.get("_series") if details else None
+    season = next((x for x in series["seasons"] if x["number"] == season_number),None) if series is not None else None
+    if season is None:
+        return jsonify({"error":"Сезон не найден"}),404
+    items = [{"title":f"Серия {ep['number']}" + (f" — {ep['name']}" if ep["name"] else ""),"titleFooter":ep["description"]} for ep in season["episodes"]]
+    return series_panel(f"Сезон {season_number}", items or [{"title":"Список серий не предоставлен источником"}])
 
 # --- /video.json: отдаём ссылки на видео ---
 @app.route("/video.json")
@@ -554,6 +588,9 @@ def video_handler():
     if not parse_status:
         logger.warning(f"[VIDEO] Парсинг для {item_id} не найден")
         return jsonify({"error": "Парсинг не найден"}), 404
+
+    if (parse_status.get("detail_data") or {}).get("_series") is not None:
+        return series_seasons(item_id)
 
     if parse_status["status"] != "completed":
         start_async_parsing(parse_status["url"], item_id)

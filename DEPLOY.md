@@ -47,3 +47,7 @@ Film details are cached with the individual search entry, for up to the remainin
 ## MSX device diagnostics
 
 After deployment, the authenticated content endpoint `/msx-test.json?token=YOUR_TOKEN` contains an official MSX MP4 sample, Apple's developer HLS sample, and an authenticated nested panel. Open it as a content URL in an existing MSX setup. No automatic playback or changes to the existing start parameter. These external media URLs may depend on network availability and the device player. The structural test follows the documented Content Root Object, Content Item Object and Actions reference, but does not execute the TV client.
+
+## Series navigation (metadata only)
+
+The series parser reads explicitly published Schema.org TVSeries metadata. Where seasons and episodes are provided with numeric identifiers, the series card links to authenticated season/episode lists. Missing entries are never fabricated. Episode lists are informational; playback integration for a licensed episode source is not implemented. Ordinary movie navigation is unchanged, except background preparation starts after successful metadata retrieval for uncached cards. The CI probe reports whether structured series metadata is present in selected catalog results.
