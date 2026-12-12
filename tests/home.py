@@ -16,17 +16,25 @@ with tempfile.TemporaryDirectory() as d:
     start = client.get("/msx/start.json",query_string={"token":a}).json
     assert start["parameter"] == "content:https://media.example.org/home.json?token="+a
     page = client.get("/home.json",query_string={"token":a}).json
-    assert len(page["items"]) == 9
-    for item in page["items"][:2]:
-        action = item["action"]
-        assert "input={INPUT}" in action and "%7BINPUT%7D" not in action
-        assert action.startswith("content:request:interaction:https://media.example.org/input?")
-        assert "token="+a in action
-        assert action.endswith("@https://msx.benzac.de/interaction/input.html")
-    for item in page["items"][2:]:
-        url = urlsplit(item["action"].removeprefix("panel:"))
+    items=page["pages"][0]["items"]
+    assert len(items)==11
+    action=items[0]["action"]
+    assert "input={INPUT}" in action and "%7BINPUT%7D" not in action
+    assert "token="+a in action
+    assert action.endswith("@https://msx.benzac.de/interaction/input.html")
+    for item in items[1:]:
+        url=urlsplit(item["action"].removeprefix("panel:"))
         assert parse_qs(url.query)["token"] == [a]
-        assert client.get(url.path+"?"+url.query).status_code == 200
+        assert client.get(url.path+"?"+url.query).status_code==200
+    occupied=set()
+    for item in items:
+        x,y,w,h=map(int,item["layout"].split(","))
+        assert x>=0 and y>=0 and x+w<=12 and y+h<=6
+        for i in range(x,x+w):
+            for j in range(y,y+h):
+                assert (i,j) not in occupied
+                occupied.add((i,j))
+    assert len(occupied)==72
     with server.database() as db:
         owners=dict(db.execute("SELECT name,id FROM users"))
         now=time.time()
@@ -34,4 +42,12 @@ with tempfile.TemporaryDirectory() as d:
             db.execute("INSERT INTO watch_history(owner_id,catalog_key,metadata,playback_id,session_time,updated,state) VALUES(?,?,?,?,?,?,?)",(owner,key,json.dumps({"title":title,"image":""}),key,now,now,state))
     assert [i["title"] for i in client.get("/continue.json",query_string={"token":a}).json["items"]] == ["Unfinished"]
     assert [i["title"] for i in client.get("/continue.json",query_string={"token":b}).json["items"]] == ["Other user"]
+    with server.database() as db:
+        db.execute("INSERT INTO watchlist(owner_id,catalog_key,metadata,added) VALUES(?,?,?,?)",(owners["a"],"saved",json.dumps({"title":"Private saved","year":"2026","image":"https://example.org/poster.jpg"}),now))
+    ap=client.get("/home.json",query_string={"token":a}).json["pages"][0]["items"]
+    bp=client.get("/home.json",query_string={"token":b}).json["pages"][0]["items"]
+    assert any(i.get("headline")=="Unfinished" for i in ap)
+    assert any(i.get("title")=="Private saved" for i in ap)
+    assert not any(i.get("title")=="Private saved" for i in bp)
+    assert any(i.get("headline")=="Other user" for i in bp)
     print("MSX START, MENU, KEYBOARD PLACEHOLDER AND PRIVATE CONTINUE LIST: PASS",flush=True)
