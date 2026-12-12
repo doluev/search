@@ -1,15 +1,37 @@
- # VPS deployment
+# VPS deployment
 
-Use a dedicated non-root Linux account, a Python virtual environment, and install `requirements.txt` followed by `python -m playwright install --with-deps chromium` (system dependencies require administrator privileges). Chromium sandbox must be supported by the host; do not disable it.
+## Docker Compose (preferred)
 
-Set `BASE_URL` to the externally reachable HTTPS URL, `CACHE_DB` to a writable persistent SQLite path, `MAX_BROWSER_JOBS=1`, and `MSX_API_TOKEN` to a long randomly generated secret. The initial MSX API URL must include `?token=...` (or `&token=...` if a query already exists). Token access is optional in code, so configure it before deployment. Query tokens can leak in logs; disable or redact query strings in reverse proxy logs, and prefer a private VPN/firewall as an additional boundary. Do not expose port 5000 publicly.
+Use a Linux VPS with Docker Engine and the Compose v2 plugin. Start with 2 vCPU and 2–4 GB RAM; actual requirements depend on usage.
 
-Run under systemd or equivalent as the dedicated user:
+```sh
+git clone --branch vps-v2 https://github.com/doluev/search.git
+cd search
+cp .env.example .env
+chmod 600 .env
+openssl rand -hex 32
+# Edit .env: set BASE_URL and replace MSX_API_TOKEN with generated secret.
+docker compose up -d --build --wait
+curl --fail http://127.0.0.1:5000/health
+```
+
+The service binds only to VPS loopback. Configure your own HTTPS reverse proxy or private VPN access before connecting MSX. Do not expose port 5000 directly. Query-string tokens can leak into logs and browser history: disable or redact query strings in reverse proxy access logs and use a private network where possible. Initial API URLs must include the token. Never commit .env. The /health endpoint is intentionally unauthenticated.
+
+The container runs as pwuser, not root, and uses the official Playwright seccomp profile from https://github.com/microsoft/playwright/blob/v1.64.1/utils/docker/seccomp_profile.json. Chromium sandbox must remain enabled. Some VPS kernels restrict user namespaces; if the sandbox cannot start, use a compatible host rather than disabling isolation. One Gunicorn worker is required for the in-process job semaphore. The named volume msx-data preserves SQLite across container recreation. Do not run docker compose down -v unless deleting the database is intentional.
+
+Updates:
+```sh
+git pull --ff-only
+docker compose up -d --build --wait
+docker compose logs --tail=80
+```
+
+## Native deployment (alternative)
+
+Use a dedicated non-root Linux account, a Python virtual environment, and install requirements.txt followed by python -m playwright install --with-deps chromium (system dependencies require administrator privileges). Set BASE_URL, CACHE_DB, MAX_BROWSER_JOBS=1, and MSX_API_TOKEN before running:
 
 ```sh
 gunicorn server:app --workers 1 --threads 4 --worker-class gthread --timeout 90 --bind 127.0.0.1:5000
 ```
 
-Use a TLS reverse proxy to reach the loopback listener. One worker is required for the in-process job semaphore. `/health` is intentionally unauthenticated. The database expires search entries after one hour and parsed results after five minutes. Use only sources and content you are authorized to access.
-
-Existing dependency versions are legacy and must be reviewed and updated after compatibility testing. Live playback and MSX compatibility have not been verified.
+Use systemd or equivalent and a TLS reverse proxy. Use only sources and content you are authorized to access. Actual video playback and compatibility with the physical MSX client are not verified. Container and updated dependency verification are tracked in GitHub Actions.
