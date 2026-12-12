@@ -21,6 +21,7 @@ import re
 import os
 
 app = Flask(__name__)
+app.config['MAX_CONTENT_LENGTH'] = 16 * 1024
 
 # Логирование
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -42,6 +43,9 @@ rate_lock = threading.Lock()
 request_windows = {}
 job_lock = threading.Lock()
 schema_lock = threading.Lock()
+schema_ready = set()
+cleanup_lock = threading.Lock()
+last_cleanup = {}
 metrics_lock = threading.Lock()
 started_at = time.monotonic()
 metrics = {"requests": 0, "http_2xx": 0, "http_3xx": 0, "http_4xx": 0, "http_5xx": 0}
@@ -53,21 +57,40 @@ BASE_URL = BASE_URL.rstrip("/")
 
 @contextmanager
 def database():
+    path = os.path.abspath(DB_PATH)
     with closing(sqlite3.connect(DB_PATH, timeout=5)) as db:
         with db:
-            with schema_lock:
-                db.execute("CREATE TABLE IF NOT EXISTS movies (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, expires REAL NOT NULL, status TEXT, data TEXT, updated REAL, search_rating TEXT)")
-                columns = {row[1] for row in db.execute("PRAGMA table_info(movies)")}
-                if "search_rating" not in columns:
-                    db.execute("ALTER TABLE movies ADD COLUMN search_rating TEXT")
-                if "owner_id" not in columns:
-                    db.execute("ALTER TABLE movies ADD COLUMN owner_id TEXT NOT NULL DEFAULT 'legacy'")
-                if "session_id" not in columns:
-                    db.execute("ALTER TABLE movies ADD COLUMN session_id TEXT")
-                db.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)")
-                db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
-                db.commit()
+            if path not in schema_ready:
+                with schema_lock:
+                    if path not in schema_ready:
+                        db.execute("PRAGMA journal_mode=WAL")
+                        db.execute("BEGIN IMMEDIATE")
+                        db.execute("CREATE TABLE IF NOT EXISTS movies (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, expires REAL NOT NULL, status TEXT, data TEXT, updated REAL, search_rating TEXT, owner_id TEXT NOT NULL DEFAULT 'legacy', session_id TEXT, detail_data TEXT)")
+                        columns = {row[1] for row in db.execute("PRAGMA table_info(movies)")}
+                        for name, declaration in (
+                            ("search_rating", "TEXT"),
+                            ("owner_id", "TEXT NOT NULL DEFAULT 'legacy'"),
+                            ("session_id", "TEXT"),
+                            ("detail_data", "TEXT"),
+                        ):
+                            if name not in columns:
+                                db.execute("ALTER TABLE movies ADD COLUMN " + name + " " + declaration)
+                        db.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)")
+                        db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
+                        db.commit()
+                        schema_ready.add(path)
             yield db
+
+def cleanup_expired(force=False):
+    path = os.path.abspath(DB_PATH)
+    with cleanup_lock:
+        now = time.monotonic()
+        if not force and now - last_cleanup.get(path, -60) < 60:
+            return 0
+        with database() as db:
+            count = db.execute("DELETE FROM movies WHERE expires <= ?", (time.time(),)).rowcount
+        last_cleanup[path] = now
+        return count
 
 def cache_movie(url, search_rating=None, owner_id="legacy", session_id=None):
     with database() as db:
@@ -75,13 +98,23 @@ def cache_movie(url, search_rating=None, owner_id="legacy", session_id=None):
 
 def cache_get(movie_id):
     with database() as db:
-        row = db.execute("SELECT url, status, data, updated, search_rating, owner_id, session_id FROM movies WHERE id=? AND expires>?", (movie_id, time.time())).fetchone()
+        row = db.execute("SELECT url, status, data, updated, search_rating, owner_id, session_id, detail_data FROM movies WHERE id=? AND expires>?", (movie_id, time.time())).fetchone()
     if not row:
         return None
-    url, status, data, updated, search_rating, owner_id, session_id = row
+    url, status, data, updated, search_rating, owner_id, session_id, detail_data = row
     if updated is not None and time.time() - updated > (JOB_TTL if status in ("queued", "parsing") else RESULT_TTL):
         status, data = None, None
-    return {"url": url, "status": status, "data": json.loads(data) if data else None, "search_rating": search_rating, "owner_id": owner_id, "session_id": session_id}
+    return {"url": url, "status": status, "data": json.loads(data) if data else None, "search_rating": search_rating, "owner_id": owner_id, "session_id": session_id, "detail_data": json.loads(detail_data) if detail_data else None}
+
+def save_details(movie_id, details):
+    with database() as db:
+        db.execute("UPDATE movies SET detail_data=? WHERE id=? AND expires>?", (json.dumps(details, ensure_ascii=False), movie_id, time.time()))
+
+def detail_response(details, item_id):
+    # The cache contains metadata only. Never persist an access token.
+    card = details["pages"][0]["items"][0]
+    card["action"] = "panel:" + action_url("/video.json", id=item_id)
+    return jsonify(details)
 
 def set_status(movie_id, status, data=None):
     with database() as db:
@@ -240,7 +273,7 @@ def scrape_movie_async(url, movie_id):
             logger.warning(f"[ASYNC-PARSING] Парсинг {movie_id} завершен, но ссылки не найдены")
             
     except Exception as e:
-        logger.error(f"[ASYNC-PARSING] Ошибка парсинга {movie_id}: {e}")
+        logger.warning("Background job %s failed: %s", movie_id, type(e).__name__)
         set_status(movie_id, "failed")
 
 def start_async_parsing(url, movie_id):
@@ -261,8 +294,8 @@ def start_async_parsing(url, movie_id):
                     return
                 set_status(movie_id, "parsing")
                 scrape_movie_async(url, movie_id)
-            except Exception:
-                logger.exception("Background job failed")
+            except Exception as exc:
+                logger.warning("Background job failed: %s", type(exc).__name__)
                 set_status(movie_id, "failed")
             finally:
                 with job_lock:
@@ -288,13 +321,19 @@ def root():
 # --- Health check ---
 @app.route("/health")
 def health_check():
-    return jsonify({"status": "ok"}), 200
+    try:
+        cleanup_expired()
+        with database() as db:
+            db.execute("SELECT id FROM movies LIMIT 1").fetchone()
+        return jsonify({"status": "ok"}), 200
+    except sqlite3.Error as exc:
+        logger.warning("Database health check failed: %s", type(exc).__name__)
+        return jsonify({"status": "unavailable"}), 503
 
 # --- /input: поиск фильмов ---
 @app.route("/input", methods=["GET", "POST"])
 def input_handler():
-    with database() as db:
-        db.execute("DELETE FROM movies WHERE expires <= ?", (time.time(),))
+    cleanup_expired()
 
     input_text = request.args.get("input", "") or request.form.get("input", "")
     session_id = uuid.uuid4().hex
@@ -320,7 +359,7 @@ def input_handler():
             quality_el = item.select_one(".quality, .q")
             rating_el = item.select_one(".rating")
 
-            if not a_tag:
+            if not a_tag or not a_tag.get("href"):
                 continue
 
             title = a_tag.get_text(strip=True)
@@ -350,7 +389,7 @@ def input_handler():
                 "rating_val": rating_val
             })
     except Exception as e:
-        logger.error(f"Ошибка при поиске: {e}")
+        logger.warning("Metadata search failed: %s", type(e).__name__)
         return jsonify({"error": "Источник временно недоступен"}), 502
 
     # сортировка по убыванию рейтинга
@@ -398,19 +437,24 @@ def search_film_details(item_id):
     if entry["status"] != "completed":
         start_async_parsing(link, item_id)
 
+    if entry["detail_data"] is not None:
+        return detail_response(entry["detail_data"], item_id)
+
     headers = {"User-Agent": "Mozilla/5.0"}
     try:
-        resp = requests.get(link, headers=headers, timeout=10)
+        resp = requests.get(link, headers=headers, timeout=(3, 10))
         resp.raise_for_status()
     except Exception as e:
-        logger.error(f"Ошибка загрузки {link}: {e}")
-        return jsonify({"error": "Не удалось загрузить страницу"}), 500
+        logger.warning("Metadata details failed: %s", type(e).__name__)
+        return jsonify({"error": "Не удалось загрузить страницу"}), 502
 
     soup = BeautifulSoup(resp.text, "html.parser")
 
     # --- название ---
     title = soup.select_one("h1")
-    title = title.get_text(strip=True) if title else "Без названия"
+    title = title.get_text(strip=True) if title else ""
+    if not title:
+        return jsonify({"error": "Карточка недоступна или структура страницы изменилась"}), 502
 
     # --- оригинальное название ---
     alt_title_el = soup.select_one('.info_item .value[itemprop="alternativeHeadline"]')
@@ -466,14 +510,14 @@ def search_film_details(item_id):
                         "titleFooter": f"{year}",
                         "image": poster,
                         "imageFiller": "cover",
-                        "imageWidth": 4,
-                        "action": "panel:" + action_url("/video.json", id=item_id)
+                        "imageWidth": 4
                     }
                 ]
             }
         ]
     }
-    return jsonify(response)
+    save_details(item_id, response)
+    return detail_response(response, item_id)
 
 # --- /video.json: отдаём ссылки на видео ---
 @app.route("/video.json")
