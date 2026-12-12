@@ -37,7 +37,21 @@ jobs:
               a = first.json['items'][0]['action']
               b = second.json['items'][0]['action']
               assert a != b
-              assert server.cache_get(int(a.split('/search/')[1].split('.')[0]))
+              first_id = int(a.split('/search/')[1].split('.')[0])
+              assert server.cache_get(first_id)['search_rating'] == '7.5'
+              with patch('server.requests.get', return_value=Mock(text='<h1>Sample</h1>')), patch('server.start_async_parsing'):
+                  detail = client.get('/search/%d.json' % first_id, query_string={'token':'test-only'})
+              assert detail.status_code == 200
+              assert detail.json['pages'][0]['items'][0]['title'] == 'Рейтинг: 7.5'
+              print('RATING CACHE FALLBACK: PASS')
+              import sqlite3
+              old_db = d + '/legacy.sqlite3'
+              with sqlite3.connect(old_db) as db:
+                  db.execute('CREATE TABLE movies (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, expires REAL NOT NULL, status TEXT, data TEXT, updated REAL)')
+              with patch.object(server, 'DB_PATH', old_db):
+                  migrated_id = server.cache_movie('https://example.org/film', '8.7')
+                  assert server.cache_get(migrated_id)['search_rating'] == '8.7'
+              print('SQLITE LEGACY MIGRATION: PASS')
               print('Health, token, fixture parsing and independent cache: PASS')
               live = client.get('/input', query_string={'input':'Гамлет','token':'test-only'})
               print('Live metadata search HTTP:', live.status_code)
@@ -73,6 +87,11 @@ jobs:
                   page = body['pages'][0]
                   card = page['items'][0]
                   assert card['headline'] != 'Без названия'
+                  movie_id = int(path.split('/search/')[1].split('.')[0])
+                  expected = server.cache_get(movie_id)['search_rating']
+                  assert expected, 'Expected search rating for selected fixture'
+                  assert card['title'] == 'Рейтинг: ' + expected, (card['title'], expected)
+                  print('LIVE RATING MATCH:', expected)
                   print('DETAIL:', json.dumps({'title':card['headline'], 'metadata':page['headline'], 'genre':card['titleHeader'], 'rating':card['title'], 'description_length':len(card['text']) if card['text'] != 'Описание отсутствует' else 0, 'poster_present':'placeholder' not in card['image']}, ensure_ascii=False))
           PY
       - name: Install Chromium
