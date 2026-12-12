@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as d:
         ids=[]
         titles=[]
         metadata=[]
-        for query in ("Интерстеллар","Дюна","Начало","Гамлет"):
+        for query in ("Гамлет","Дюна","Интерстеллар","Начало"):
             r=client.get("/input",query_string={**q,"input":query})
             assert r.status_code==200, (query,r.status_code)
             candidates=[i for i in r.json["items"] if "/search/" in i.get("action","")]
@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory() as d:
                 if u.path.startswith("/poster/"):
                     n=int(u.path.rsplit("/",1)[1].split(".")[0])
                     return r.fulfill(status=200,headers=cors,content_type="image/png",body=images[n])
-                if u.path.startswith("/ui/icon/"):
+                if u.path.startswith("/ui/"):
                     resp=client.get(u.path)
                     return r.fulfill(status=resp.status_code,headers=cors,content_type=resp.content_type,body=resp.data)
                 if live and u.path=="/video.json":

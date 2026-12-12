@@ -126,7 +126,7 @@ jobs:
                   assert expected, 'Expected search rating for selected fixture'
                   assert card['title'] == 'Рейтинг: ' + expected, (card['title'], expected)
                   print('LIVE RATING MATCH:', expected)
-                  print('DETAIL:', json.dumps({'title':card['headline'], 'metadata':page['headline'], 'genre':card['titleHeader'], 'rating':card['title'], 'description_length':len(card['text']) if card['text'] != 'Описание отсутствует' else 0, 'poster_present':'placeholder' not in card['image']}, ensure_ascii=False))
+                  print('DETAIL:', json.dumps({'title':card['headline'], 'metadata':page['headline'], 'genre':card['titleHeader'], 'rating':card['title'], 'description_length':len(next((i.get('text','') for i in page['items'] if i.get('type')=='space'),'')), 'poster_present':'placeholder' not in card['image']}, ensure_ascii=False))
           PY
       - name: Install Chromium
         run: python -m playwright install --with-deps chromium

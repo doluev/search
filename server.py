@@ -153,6 +153,14 @@ def ui_icon(name):
         return Response(status=404)
     return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="'+('#42E4D2' if active else '#E2F3F4')+'" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'+drawing+'</svg>',mimetype="image/svg+xml",headers={"Cache-Control":"public, max-age=86400"})
 
+@app.route("/ui/backdrop.svg")
+def ui_backdrop():
+    # A local, original atmospheric gradient; no extra remote image request.
+    return Response('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080"><defs><linearGradient id="base" x2="1" y2="1"><stop stop-color="#08111f"/><stop offset="1" stop-color="#101c2c"/></linearGradient><radialGradient id="glow"><stop stop-color="#184d55" stop-opacity=".85"/><stop offset="1" stop-color="#184d55" stop-opacity="0"/></radialGradient></defs><rect width="1920" height="1080" fill="url(#base)"/><ellipse cx="1450" cy="210" rx="840" ry="600" fill="url(#glow)"/></svg>',mimetype="image/svg+xml",headers={"Cache-Control":"public, max-age=86400"})
+
+def ui_backdrop_url():
+    return BASE_URL.rstrip("/") + "/ui/backdrop.svg"
+
 def ui_control(layout,title,icon,action,color="#24354a"):
     return {"type":"control","layout":layout,"label":title,"color":color,
             "image":icon_url(icon),"imageFiller":"fit","action":action}
@@ -163,7 +171,7 @@ def focus_style(items):
     for n,item in enumerate(items):
         if item.get("action"):
             item["id"] = "ui-" + str(n)
-        if item.get("type") == "control":
+        if item.get("type") == "control" or item.get("type")=="default" and item.get("label") and item.get("image","").startswith(BASE_URL.rstrip("/")+"/ui/icon/"):
             controls.append(item)
     for selected in items:
         if not selected.get("id"):
@@ -181,28 +189,41 @@ def focus_style(items):
     return items
 
 def detail_response(details, item_id):
-    # The cache contains metadata only. Never persist an access token.
+    # The cache contains metadata only. The visual layout is built on a copy
+    # after saving; stored snapshots remain unchanged.
     series = details.pop("_series", None)
     card = details["pages"][0]["items"][0]
-    card["imageWidth"] = 4
-    card["imageFiller"] = "fit"
-    card["imageOverlay"] = 0
-    card["wrapperColor"] = "#0e1929"
-    card["color"] = "#172b42"
-    card["text"] = "{txt:msx-white:" + card.get("text","").replace("{","(").replace("}",")") + "}"
-    if series is not None:
-        card["action"] = "content:" + action_url(f"/series/{item_id}.json")
-    else:
-        card["action"] = "panel:" + action_url("/video.json", id=item_id)
+    description=card.get("text","")
+    genre=card.get("titleHeader","")
+    rating=card.get("title","")
+    year=card.get("titleFooter","")
+    action = "content:" + action_url(f"/series/{item_id}.json") if series is not None else "panel:" + action_url("/video.json", id=item_id)
+    # Large portrait poster, independent description and a full-width primary CTA.
+    card.update({"type":"default","layout":"0,0,4,6","imageFiller":"fit",
+                 "imageOverlay":0,"color":"#101c2c","action":action,"text":"",
+                 "headline":"","titleHeader":"","titleFooter":year})
+    card.pop("imageWidth",None)
+    items=[card]
     if API_TOKEN:
-        details["pages"][0]["items"].extend([
-            ui_control("8,3,4,1","В избранное","star","execute:" + action_url(f"/favorites/add/{item_id}")),
-            ui_control("8,2,4,1","Хочу посмотреть","bookmark","execute:" + action_url(f"/watchlist/add/{item_id}")),
-            ui_control("8,4,4,1","Мой список","history","content:" + action_url("/watchlist.json"))
+        items.extend([
+            ui_control("8,4,4,1","В избранное","star","execute:" + action_url(f"/favorites/add/{item_id}")),
+            ui_control("4,4,4,1","Хочу посмотреть","bookmark","execute:" + action_url(f"/watchlist/add/{item_id}"))
         ])
-    details["pages"][0]["items"].append(ui_control("8,0,4,2","Сезоны и серии" if series is not None else "Смотреть","play-circle",card["action"],"#157d78"))
-    focus_style(details["pages"][0]["items"])
+    # Space is a documented non-selectable item; description never steals focus.
+    safe_description=description.replace("{","(").replace("}",")")
+    summary={"type":"space","layout":"4,0,8,4","color":"#132438",
+             "headline":genre or "О фильме","text":"{txt:msx-white:"+safe_description+"}",
+             "title":rating,"titleFooter":year}
+    items.append(summary)
+    play={"type":"default","layout":"4,5,8,1","label":"Сезоны и серии" if series is not None else "Смотреть",
+          "headline":"Сезоны и серии" if series is not None else "Смотреть",
+          "image":icon_url("play-circle"),"imageWidth":1,"imageFiller":"fit",
+          "color":"#146c69","wrapperColor":"#146c69","focus":True,"action":action}
+    items.append(play)
+    details["pages"][0]["items"]=focus_style(items)
+    details["background"]=ui_backdrop_url()
     return jsonify(details)
+
 
 def set_status(movie_id, status, data=None):
     with database() as db:
@@ -259,7 +280,7 @@ def owned_movie(movie_id):
 def require_token():
     g.owner_id = "legacy"
     g.access_token = ""
-    if request.endpoint in ("health_check","pair_plugin","device_begin","device_status","device_logout","ui_icon"):
+    if request.endpoint in ("health_check","pair_plugin","device_begin","device_status","device_logout","ui_icon","ui_backdrop"):
         return
     if request.endpoint == "msx_start" and not request.args.get("token") and not request.headers.get("Authorization"):
         return
@@ -359,7 +380,7 @@ def favorites_list():
     for fid, raw in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/favorites/{fid}.json")})
-    return jsonify({"type":"list","headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Избранное пока пусто"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Избранное пока пусто"}]})
 
 @app.route("/favorites/<int:favorite_id>.json")
 def favorite_detail(favorite_id):
@@ -420,7 +441,7 @@ def watchlist_list():
     for fid, raw in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/watchlist/{fid}.json")})
-    return jsonify({"type":"list","headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Список пока пуст"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Список пока пуст"}]})
 
 @app.route("/watchlist/<int:watchlist_id>.json")
 def watchlist_detail(watchlist_id):
@@ -465,7 +486,7 @@ def new_releases():
         logger.warning("Recommendations unavailable: %s", type(exc).__name__)
         return series_panel("Новинки", [{"title":"Источник временно недоступен"}])
     items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"action":"content:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
-    return jsonify({"type":"list","headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет новинок за выбранный период"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет новинок за выбранный период"}]})
 
 def new_release_record(kind, ident):
     if kind not in ("movie","tv") or not os.getenv("TMDB_READ_TOKEN","").strip():
@@ -882,7 +903,7 @@ def home():
     def screen(path):
         return "content:" + action_url(path)
     items = [
-        tile("0,0,2,1","Поиск RU","",keyboard_action()),
+        tile("0,0,2,1","RU","search",keyboard_action()),
         tile("2,0,2,1","ENG","language",keyboard_action("en")),
         tile("4,0,4,1","Новинки","new-releases",screen("/new.json")),
         tile("8,0,4,1","Продолжить","play-circle",screen("/continue.json") if API_TOKEN else screen("/new.json"))
@@ -897,7 +918,7 @@ def home():
         m = json.loads(recent[0])
         items.append({"type":"default","layout":"0,1,6,4","color":"#172b42",
                       "titleHeader":"ПРОДОЛЖИТЬ ПРОСМОТР","headline":m["title"],
-                      "text":"Вернуться к фильму","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,
+                      "text":"{txt:msx-white:Продолжите с того места, где остановились.}","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,
                       "action":"content:" + action_url("/input",input=m["title"])})
     else:
         items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
@@ -935,7 +956,7 @@ def home():
         items[3]=tile("8,0,4,1","Новые сериалы","", "content:"+action_url("/new.json",kind="tv"))
         items.extend([tile("0,5,6,1","Новые фильмы","", "content:"+action_url("/new.json",kind="movie")),
                       tile("6,5,6,1","Проверка телевизора","build",screen("/msx-test.json"))])
-    return jsonify({"type":"pages","headline":"Media Center","pages":[{"items":focus_style(items)}]})
+    return jsonify({"type":"pages","headline":"Media Center","background":ui_backdrop_url(),"pages":[{"items":focus_style(items)}]})
 
 @app.route("/continue.json")
 def continue_list():
@@ -947,7 +968,7 @@ def continue_list():
     for (raw,) in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"content:" + action_url("/input",input=meta["title"])})
-    return jsonify({"type":"list","headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет незавершённых просмотров"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет незавершённых просмотров"}]})
 
 @app.route("/preferences.json")
 def preferences():
@@ -1053,7 +1074,7 @@ def input_handler():
     needle=normalized_title(input_text)
     def relevance(f):
         title=normalized_title(f["title"])
-        return 2 if title==needle else 1 if title.startswith(needle+" ") else 0
+        return 3 if title==needle else 2 if title.startswith(needle+" ") else 1 if needle in title else 0
     films_sorted = sorted(films, key=lambda x: (relevance(x),x["rating_val"],x["year"]) if sort=="rating" else (x["year"],x["rating_val"]) if sort=="year" else (x["quality_rank"],x["rating_val"]), reverse=True)
 
 
@@ -1068,7 +1089,8 @@ def input_handler():
         })
 
     response = {
-        "type": "list",
+        "type": "pages",
+        "background": ui_backdrop_url(),
         "headline": input_text + (" • По году" if sort=="year" else " • По качеству" if sort=="quality" else ""),
         "template": {
             "type": "separate",
@@ -1085,7 +1107,7 @@ def input_handler():
         }]
     }
     if items:
-        response["items"].extend([{"title":label,"action":"content:"+action_url("/input",input=input_text,sort=value)} for value,label in [("rating","По рейтингу"),("year","По году"),("quality","По качеству")] if value!=sort])
+        response["options"]={"items":[{"type":"button","layout":f"0,{n},6,1","title":label,"action":"content:"+action_url("/input",input=input_text,sort=value)} for n,(value,label) in enumerate([("rating","По релевантности"),("year","По году"),("quality","По качеству")]) if value!=sort]}
     return jsonify(response)
 
 # --- /search/<id>.json: данные о фильме + запуск парсинга ---
