@@ -22,6 +22,8 @@ jobs:
         run: PYTHONPATH=. python tests/multiuser.py
       - name: Cache lifecycle and database readiness
         run: PYTHONPATH=. python tests/reliability.py
+      - name: MSX JSON structure and device diagnostics
+        run: PYTHONPATH=. python tests/msx_contract.py
       - name: Syntax, health, cache and search
         run: |
           python -m py_compile server.py

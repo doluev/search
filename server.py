@@ -200,9 +200,32 @@ def require_token():
             window.append(now)
 
 def retry_panel(movie_id, message):
-    return jsonify({"type": "list", "headline": message, "items": [
+    return jsonify({"type": "list", "headline": message,
+                    "template": {"type": "button", "layout": "0,0,6,1", "color": "msx-glass"},
+                    "items": [
         {"title": "Повторить", "action": "panel:" + action_url("/video.json", id=movie_id)}
     ]})
+
+@app.route("/msx-test.json")
+def msx_test():
+    """Device diagnostics using published developer sample media."""
+    return jsonify({
+        "type": "pages",
+        "headline": "MSX — проверка телевизора",
+        "template": {"type": "button", "layout": "0,0,6,2", "color": "msx-glass"},
+        "items": [
+            {"title": "1. MP4", "titleFooter": "Демонстрационное видео MSX", "playerLabel": "MSX MP4 test", "action": "video:https://msx.benzac.de/media/video1.mp4"},
+            {"title": "2. HLS", "titleFooter": "Apple Bip Bop", "playerLabel": "Apple HLS test", "action": "video:https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8"},
+            {"title": "3. Панель", "titleFooter": "Проверка вложенного JSON", "action": "panel:" + action_url("/msx-test-panel.json")}
+        ]
+    })
+
+@app.route("/msx-test-panel.json")
+def msx_test_panel():
+    return jsonify({"type": "pages", "headline": "Панель работает",
+                    "pages": [{"items": [{"type": "default", "layout": "0,0,6,2",
+                                           "headline": "JSON получен",
+                                           "text": "Вернитесь назад с помощью пульта."}]}]})
 
 def get_domain():
     # Previous date-based domain (disabled):
@@ -315,7 +338,7 @@ def root():
     return jsonify({
         "service": "Movie Search API",
         "status": "running",
-        "endpoints": ["/input", "/search/<id>.json", "/video.json", "/health"]
+        "endpoints": ["/input", "/search/<id>.json", "/video.json", "/health", "/msx-test.json"]
     }), 200
 
 # --- Health check ---

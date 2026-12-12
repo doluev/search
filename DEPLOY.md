@@ -43,3 +43,7 @@ Keep MSX_API_TOKEN private (administrator/legacy account). Create or rotate a gu
 ## Cache lifecycle and health
 
 Film details are cached with the individual search entry, for up to the remaining one-hour search TTL. Cached detail metadata does not contain user tokens; each response reconstructs its action for the currently authenticated user. SQLite uses WAL and serialized schema initialization. Expired search records are deleted on searches and health checks (at most once a minute per process). The /health endpoint now checks actual database accessibility and returns 503 if SQLite is unavailable. The Docker healthcheck reports this status; Docker restart policies restart exited processes, not merely unhealthy containers. No automatic external recovery action is configured.
+
+## MSX device diagnostics
+
+After deployment, the authenticated content endpoint `/msx-test.json?token=YOUR_TOKEN` contains an official MSX MP4 sample, Apple's developer HLS sample, and an authenticated nested panel. Open it as a content URL in an existing MSX setup. No automatic playback or changes to the existing start parameter. These external media URLs may depend on network availability and the device player. The structural test follows the documented Content Root Object, Content Item Object and Actions reference, but does not execute the TV client.
