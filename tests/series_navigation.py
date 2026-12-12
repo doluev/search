@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as d:
         assert result.status_code == 200 and "_series" not in result.json
         assert not job.called
         action = result.json["pages"][0]["items"][0]["action"]
-        path = urlsplit(action.removeprefix("panel:"))
+        path = urlsplit(action.removeprefix("content:"))
         assert parse_qs(path.query)["token"] == [token]
         seasons = client.get(path.path+"?"+path.query)
         assert [x["title"] for x in seasons.json["items"]] == ["Сезон 1","Сезон 2"]

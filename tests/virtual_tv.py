@@ -31,9 +31,9 @@ with tempfile.TemporaryDirectory() as d:
         for query in ("Интерстеллар","Дюна","Начало","Гамлет"):
             r=client.get("/input",query_string={**q,"input":query})
             assert r.status_code==200, (query,r.status_code)
-            candidates=[i for i in r.json["items"] if i.get("action")]
+            candidates=[i for i in r.json["items"] if "/search/" in i.get("action","")]
             assert candidates,query
-            mid=int(urlsplit(candidates[0]["action"].removeprefix("panel:")).path.split("/")[-1].split(".")[0])
+            mid=int(urlsplit(candidates[0]["action"].removeprefix("content:")).path.split("/")[-1].split(".")[0])
             with patch("server.start_async_parsing"):
                 detail=client.get(f"/search/{mid}.json",query_string=q)
             assert detail.status_code==200,(query,detail.status_code)

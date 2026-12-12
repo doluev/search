@@ -90,7 +90,7 @@ jobs:
               live = client.get('/input', query_string={'input':'Гамлет','token':'test-only'})
               print('Live metadata search HTTP:', live.status_code)
               assert live.status_code == 200, 'Live source request failed'
-              items = [i for i in live.json.get('items', []) if i.get('action')]
+              items = [i for i in live.json.get('items', []) if '/search/' in i.get('action','')]
               print('Live result count:', len(items))
               for item in items[:5]:
                   print(item.get('title'), item.get('titleFooter'))
@@ -109,10 +109,10 @@ jobs:
               client = server.app.test_client()
               result = client.get('/input', query_string={'input':'Гамлет'})
               assert result.status_code == 200
-              items = [i for i in result.json.get('items', []) if i.get('action')]
+              items = [i for i in result.json.get('items', []) if '/search/' in i.get('action','')]
               assert items, 'No search results'
               for item in items[:3]:
-                  path = urlsplit(item['action'].removeprefix('panel:')).path
+                  path = urlsplit(item['action'].removeprefix('content:')).path
                   with patch('server.start_async_parsing'):
                       response = client.get(path)
                   assert response.status_code == 200, response.status_code
@@ -214,7 +214,7 @@ jobs:
           assert r.status_code == 200 and r.json()['status'] == 'running'
           r = requests.get(base + '/input', params={'token':'ci-only','input':'Гамлет'}, timeout=20)
           assert r.status_code == 200
-          items = [i for i in r.json()['items'] if i.get('action')]
-          assert items and all(i['action'].startswith('panel:' + base + '/') for i in items)
+          items = [i for i in r.json()['items'] if '/search/' in i.get('action','')]
+          assert items and all(i['action'].startswith('content:' + base + '/') for i in items)
           print('GUNICORN HTTP, AUTH, BASE_URL AND LIVE SEARCH: PASS')
           PY

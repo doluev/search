@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as d:
             assert r.status_code == 200
             item = r.json["items"][0]
             assert item["title"] == name
-            url = urlsplit(item["action"].removeprefix("panel:"))
+            url = urlsplit(item["action"].removeprefix("content:"))
             assert parse_qs(url.query)["token"] == [token]
             return int(url.path.split("/search/")[1].split(".")[0])
     with patch("server.requests.get", side_effect=fake_search):

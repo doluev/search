@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as d:
         assert "|default|"+lang+"|" in action
         assert action.endswith("@https://msx.benzac.de/interaction/input.html")
     for item in items[2:]:
-        url=urlsplit(item["action"].removeprefix("panel:"))
+        url=urlsplit(item["action"].removeprefix("content:"))
         assert parse_qs(url.query)["token"] == [a]
         assert client.get(url.path+"?"+url.query).status_code==200
     occupied=set()

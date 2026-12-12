@@ -133,19 +133,19 @@ def detail_response(details, item_id):
     # The cache contains metadata only. Never persist an access token.
     series = details.pop("_series", None)
     card = details["pages"][0]["items"][0]
-    card["imageWidth"] = 3
-    card["color"] = "#202d3f"
+    card["imageWidth"] = 4
+    card["color"] = "#172b42"
     if series is not None:
-        card["action"] = "panel:" + action_url(f"/series/{item_id}.json")
+        card["action"] = "content:" + action_url(f"/series/{item_id}.json")
     else:
         card["action"] = "panel:" + action_url("/video.json", id=item_id)
     if API_TOKEN:
         details["pages"][0]["items"].extend([
             {"type":"button","layout":"8,3,4,1","title":"В избранное","color":"#24354a","action":"execute:" + action_url(f"/favorites/add/{item_id}")},
             {"type":"button","layout":"8,2,4,1","title":"Хочу посмотреть","color":"#24354a","action":"execute:" + action_url(f"/watchlist/add/{item_id}")},
-            {"type":"button","layout":"8,4,4,1","title":"Мой список","color":"#24354a","action":"panel:" + action_url("/watchlist.json")}
+            {"type":"button","layout":"8,4,4,1","title":"Мой список","color":"#24354a","action":"content:" + action_url("/watchlist.json")}
         ])
-    details["pages"][0]["items"].append({"type":"button","layout":"8,0,4,2","title":"Сезоны и серии" if series is not None else "Смотреть","color":"#176b83","action":card["action"]})
+    details["pages"][0]["items"].append({"type":"button","layout":"8,0,4,2","title":"Сезоны и серии" if series is not None else "Смотреть","color":"#168a83","action":card["action"]})
     return jsonify(details)
 
 def set_status(movie_id, status, data=None):
@@ -302,8 +302,8 @@ def favorites_list():
     items = []
     for fid, raw in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"panel:" + action_url(f"/favorites/{fid}.json")})
-    return jsonify({"type":"list","headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass","imageFiller":"cover"},"items":items or [{"title":"Избранное пока пусто"}]})
+        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/favorites/{fid}.json")})
+    return jsonify({"type":"list","headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,6","color":"#202d3f","imageFiller":"cover"},"items":items or [{"title":"Избранное пока пусто"}]})
 
 @app.route("/favorites/<int:favorite_id>.json")
 def favorite_detail(favorite_id):
@@ -317,7 +317,7 @@ def favorite_detail(favorite_id):
     return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":m["subtitle"],"items":[
         {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleHeader":m["genres"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
         {"type":"button","layout":"8,0,4,1","title":"Удалить из избранного","action":"execute:" + action_url(f"/favorites/remove/{favorite_id}")},
-        {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"panel:" + action_url("/input",input=m["title"])}
+        {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"content:" + action_url("/input",input=m["title"])}
     ]}]})
 
 @app.route("/favorites/remove/<int:favorite_id>", methods=["POST"])
@@ -328,7 +328,7 @@ def favorite_remove(favorite_id):
         removed = db.execute("DELETE FROM favorites WHERE id=? AND owner_id=?", (favorite_id,g.owner_id)).rowcount
     if not removed:
         return jsonify({"error":"Не найдено"}),404
-    return msx_action("panel:" + action_url("/favorites.json"))
+    return msx_action("content:" + action_url("/favorites.json"))
 
 @app.route("/watchlist/add/<int:item_id>", methods=["POST"])
 def watchlist_add(item_id):
@@ -363,8 +363,8 @@ def watchlist_list():
     items = []
     for fid, raw in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"panel:" + action_url(f"/watchlist/{fid}.json")})
-    return jsonify({"type":"list","headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass","imageFiller":"cover"},"items":items or [{"title":"Список пока пуст"}]})
+        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/watchlist/{fid}.json")})
+    return jsonify({"type":"list","headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,6","color":"#202d3f","imageFiller":"cover"},"items":items or [{"title":"Список пока пуст"}]})
 
 @app.route("/watchlist/<int:watchlist_id>.json")
 def watchlist_detail(watchlist_id):
@@ -378,7 +378,7 @@ def watchlist_detail(watchlist_id):
     return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":m["subtitle"],"items":[
         {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleHeader":m["genres"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
         {"type":"button","layout":"8,0,4,1","title":"Убрать из списка","action":"execute:" + action_url(f"/watchlist/remove/{watchlist_id}")},
-        {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"panel:" + action_url("/input",input=m["title"])}
+        {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"content:" + action_url("/input",input=m["title"])}
     ]}]})
 
 @app.route("/watchlist/remove/<int:watchlist_id>", methods=["POST"])
@@ -389,17 +389,17 @@ def watchlist_remove(watchlist_id):
         removed = db.execute("DELETE FROM watchlist WHERE id=? AND owner_id=?", (watchlist_id,g.owner_id)).rowcount
     if not removed:
         return jsonify({"error":"Не найдено"}),404
-    return msx_action("panel:" + action_url("/watchlist.json"))
+    return msx_action("content:" + action_url("/watchlist.json"))
 
 @app.route("/new.json")
 def new_releases():
     kind = request.args.get("kind", "")
     if kind not in ("movie", "tv"):
         return series_panel("Рекомендации и новинки", [
-            {"title":"Новые фильмы","action":"panel:" + action_url("/new.json",kind="movie")},
-            {"title":"Новые сериалы","action":"panel:" + action_url("/new.json",kind="tv")},
+            {"title":"Новые фильмы","action":"content:" + action_url("/new.json",kind="movie")},
+            {"title":"Новые сериалы","action":"content:" + action_url("/new.json",kind="tv")},
             {"title":"Данные: TMDB — не гарантия наличия в каталоге"},
-            {"title":"О TMDB","action":"panel:" + action_url("/new/about.json")}
+            {"title":"О TMDB","action":"content:" + action_url("/new/about.json")}
         ])
     if not os.getenv("TMDB_READ_TOKEN", "").strip():
         return series_panel("Новинки", [{"title":"Источник ещё не настроен: TMDB_READ_TOKEN"}])
@@ -408,8 +408,8 @@ def new_releases():
     except Exception as exc:
         logger.warning("Recommendations unavailable: %s", type(exc).__name__)
         return series_panel("Новинки", [{"title":"Источник временно недоступен"}])
-    items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"action":"panel:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
-    return jsonify({"type":"list","headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass","imageFiller":"cover"},"items":items or [{"title":"Нет новинок за выбранный период"}]})
+    items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"action":"content:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
+    return jsonify({"type":"list","headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,6","color":"#202d3f","imageFiller":"cover"},"items":items or [{"title":"Нет новинок за выбранный период"}]})
 
 def new_release_record(kind, ident):
     if kind not in ("movie","tv") or not os.getenv("TMDB_READ_TOKEN","").strip():
@@ -427,7 +427,7 @@ def new_release_detail(kind,ident):
         return jsonify({"error":"Новинка не найдена; откройте список заново"}),404
     items = [
         {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
-        {"type":"button","layout":"8,0,4,1","title":"Найти в каталоге","action":"panel:" + action_url("/input",input=m["title"])}
+        {"type":"button","layout":"8,0,4,1","title":"Найти в каталоге","action":"content:" + action_url("/input",input=m["title"])}
     ]
     if API_TOKEN:
         items.append({"type":"button","layout":"8,1,4,1","title":"Хочу посмотреть","action":"execute:" + action_url(f"/new/{kind}/{ident}/save")})
@@ -502,18 +502,18 @@ def history_list():
     items = []
     for raw,state in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"image":meta["image"],"titleFooter":"Завершено" if state==2 else "Начато","action":"panel:" + action_url("/input",input=meta["title"])})
+        items.append({"title":meta["title"],"image":meta["image"],"titleFooter":"Завершено" if state==2 else "Начато","action":"content:" + action_url("/input",input=meta["title"])})
     if not items:
         items.append({"title":"История пока пуста"})
     else:
         items.append({"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")})
-    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass","imageFiller":"cover"},"items":items})
+    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,2,6","color":"#202d3f","imageFiller":"cover"},"items":items})
 
 @app.route("/history/confirm.json")
 def history_confirm():
     if not API_TOKEN:
         return jsonify({"error":"Configure authentication first"}),403
-    return series_panel("Удалить всю историю?",[{"title":"Да, очистить","action":"execute:" + action_url("/history/clear")},{"title":"Отмена","action":"panel:" + action_url("/history.json")}])
+    return series_panel("Удалить всю историю?",[{"title":"Да, очистить","action":"execute:" + action_url("/history/clear")},{"title":"Отмена","action":"content:" + action_url("/history.json")}])
 
 @app.route("/history/clear",methods=["POST"])
 def history_clear():
@@ -523,7 +523,7 @@ def history_clear():
         db.execute("BEGIN IMMEDIATE")
         db.execute("DELETE FROM watch_history WHERE owner_id=?",(g.owner_id,))
         db.execute("DELETE FROM playback_tickets WHERE owner_id=?",(g.owner_id,))
-    return msx_action("panel:" + action_url("/history.json"))
+    return msx_action("content:" + action_url("/history.json"))
 
 DEFAULT_CATALOG_URL = "https://www.kinovod.xyz"
 
@@ -824,13 +824,13 @@ def home():
     def tile(layout, title, icon, action, footer=""):
         return {"type":"button","layout":layout,"title":title,"color":"#24354a",
                 "titleFooter":footer,"action":action}
-    def panel(path):
-        return "panel:" + action_url(path)
+    def screen(path):
+        return "content:" + action_url(path)
     items = [
         tile("0,0,2,1","Поиск RU","",keyboard_action()),
         tile("2,0,2,1","ENG","",keyboard_action("en")),
-        tile("4,0,4,1","Новинки","",panel("/new.json")),
-        tile("8,0,4,1","Продолжить","play-circle",panel("/continue.json") if API_TOKEN else panel("/new.json"))
+        tile("4,0,4,1","Новинки","",screen("/new.json")),
+        tile("8,0,4,1","Продолжить","play-circle",screen("/continue.json") if API_TOKEN else screen("/new.json"))
     ]
     recent = None
     saved = []
@@ -840,46 +840,46 @@ def home():
             saved = db.execute("SELECT id,metadata FROM watchlist WHERE owner_id=? ORDER BY added DESC,id DESC LIMIT 3",(g.owner_id,)).fetchall()
     if recent:
         m = json.loads(recent[0])
-        items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
+        items.append({"type":"default","layout":"0,1,6,4","color":"#172b42",
                       "titleHeader":"ПРОДОЛЖИТЬ ПРОСМОТР","headline":m["title"],
-                      "text":"Снова открыть карточку фильма","image":m.get("image",""),"imageWidth":2,
-                      "action":"panel:" + action_url("/input",input=m["title"])})
+                      "text":"Вернуться к фильму","image":m.get("image",""),"imageWidth":3,
+                      "action":"content:" + action_url("/input",input=m["title"])})
     else:
         items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
                       "titleHeader":"MEDIA CENTER","headline":"Что посмотрим сегодня?",
                       "text":"Откройте новинки или найдите фильм на вечер.",
-                      "action":panel("/new.json")})
+                      "action":screen("/new.json")})
     for n,(ident,raw) in enumerate(saved):
         m=json.loads(raw)
         items.append({"type":"separate","layout":f"{6+n*2},1,2,4","color":"msx-glass",
                       "title":m["title"],"titleFooter":m.get("year",""),
-                      "image":m.get("image",""),"imageFiller":"cover",
-                      "action":panel(f"/watchlist/{ident}.json")})
+                      "image":m.get("image",""),"imageFiller":"cover","selection":{"headline":m["title"]},
+                      "action":screen(f"/watchlist/{ident}.json")})
     shortcuts = [("Новые фильмы","new-releases","/new.json?kind=movie"),
                  ("Новые сериалы","tv","/new.json?kind=tv"),
                  ("Хочу посмотреть","bookmark","/watchlist.json")]
     for n in range(len(saved),3):
         title,icon,path=shortcuts[n]
         if path.startswith("/new.json?"):
-            action="panel:"+action_url("/new.json",kind=path.split("=")[1])
+            action="content:"+action_url("/new.json",kind=path.split("=")[1])
         elif not API_TOKEN:
             action=keyboard_action()
             title,icon="Поиск фильма","search"
         else:
-            action=panel(path)
+            action=screen(path)
         items.append({"type":"default","layout":f"{6+n*2},1,2,4","color":"msx-glass",
-                      "title":title,"icon":icon,"iconSize":"medium","separation":True,"action":action})
+                      "title":title,"color":"#172b42","action":action})
     if API_TOKEN:
         items.extend([
-            tile("0,5,3,1","Мой список","bookmark",panel("/watchlist.json")),
-            tile("3,5,3,1","Избранное","star",panel("/favorites.json")),
-            tile("6,5,3,1","История","history",panel("/history.json")),
-            tile("9,5,3,1","Настройки","settings",panel("/preferences.json"))
+            tile("0,5,3,1","Мой список","bookmark",screen("/watchlist.json")),
+            tile("3,5,3,1","Избранное","star",screen("/favorites.json")),
+            tile("6,5,3,1","История","history",screen("/history.json")),
+            tile("9,5,3,1","Настройки","settings",screen("/preferences.json"))
         ])
     else:
-        items[3]=tile("8,0,4,1","Новые сериалы","", "panel:"+action_url("/new.json",kind="tv"))
-        items.extend([tile("0,5,6,1","Новые фильмы","", "panel:"+action_url("/new.json",kind="movie")),
-                      tile("6,5,6,1","Проверка телевизора","build",panel("/msx-test.json"))])
+        items[3]=tile("8,0,4,1","Новые сериалы","", "content:"+action_url("/new.json",kind="tv"))
+        items.extend([tile("0,5,6,1","Новые фильмы","", "content:"+action_url("/new.json",kind="movie")),
+                      tile("6,5,6,1","Проверка телевизора","build",screen("/msx-test.json"))])
     return jsonify({"type":"pages","headline":"Media Center","pages":[{"items":items}]})
 
 @app.route("/continue.json")
@@ -891,8 +891,8 @@ def continue_list():
     items = []
     for (raw,) in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"panel:" + action_url("/input",input=meta["title"])})
-    return jsonify({"type":"list","headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass","imageFiller":"cover"},"items":items or [{"title":"Нет незавершённых просмотров"}]})
+        items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"content:" + action_url("/input",input=meta["title"])})
+    return jsonify({"type":"list","headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,6","color":"#202d3f","imageFiller":"cover"},"items":items or [{"title":"Нет незавершённых просмотров"}]})
 
 @app.route("/preferences.json")
 def preferences():
@@ -902,8 +902,8 @@ def preferences():
         {"title":"История: до 200 записей / 180 дней"},
         {"title":"Позиция видео сохраняется на телевизоре"},
         {"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")},
-        {"title":"Открыть избранное","action":"panel:" + action_url("/favorites.json")},
-        {"title":"Проверка телевизора","action":"panel:" + action_url("/msx-test.json")},
+        {"title":"Открыть избранное","action":"content:" + action_url("/favorites.json")},
+        {"title":"Проверка телевизора","action":"content:" + action_url("/msx-test.json")},
         {"title":"Отвязать телевизор","action":"panel:" + action_url("/pair/confirm.json")}
     ])
 
@@ -911,7 +911,7 @@ def preferences():
 def pair_confirm():
     if not API_TOKEN:
         return jsonify({"error":"Unavailable"}),403
-    return series_panel("Отвязать телевизор?",[{"title":"Да, выйти","action":pair_action("logout")},{"title":"Отмена","action":"panel:" + action_url("/preferences.json")}])
+    return series_panel("Отвязать телевизор?",[{"title":"Да, выйти","action":pair_action("logout")},{"title":"Отмена","action":"content:" + action_url("/preferences.json")}])
 
 # --- Health check ---
 @app.route("/health")
@@ -981,14 +981,19 @@ def input_handler():
                 "title": title,
                 "image": poster,
                 "titleFooter": footer,
-                "rating_val": rating_val
+                "rating_val": rating_val,
+                "year": int(re.search(r"(?:19|20)\d{2}",year).group()) if re.search(r"(?:19|20)\d{2}",year) else 0,
+                "quality_rank": next((rank for terms,rank in [(("2160","4k","uhd"),5),(("1080","bluray","bdrip"),4),(("720","web-dl","webrip"),3),(("dvd","hdtv"),2)] if any(term in quality.lower() for term in terms)),0)
             })
     except Exception as e:
         logger.warning("Metadata search failed: %s", type(e).__name__)
         return jsonify({"error": "Источник временно недоступен"}), 502
 
-    # сортировка по убыванию рейтинга
-    films_sorted = sorted(films, key=lambda x: x["rating_val"], reverse=True)
+    # Sort metadata, with user-selectable alternatives; no playback changes.
+    sort = request.args.get("sort","rating")
+    if sort not in ("rating","year","quality"):
+        sort = "rating"
+    films_sorted = sorted(films, key=lambda x: (x["rating_val"],x["year"]) if sort=="rating" else (x["year"],x["rating_val"]) if sort=="year" else (x["quality_rank"],x["rating_val"]), reverse=True)
 
 
     # готовим JSON
@@ -998,16 +1003,16 @@ def input_handler():
             "title": f["title"],
             "image": f["image"],
             "titleFooter": f["titleFooter"],
-            "action": "panel:" + action_url(f"/search/{f['id']}.json")
+            "action": "content:" + action_url(f"/search/{f['id']}.json")
         })
 
     response = {
         "type": "list",
-        "headline": input_text,
+        "headline": input_text + (" • По году" if sort=="year" else " • По качеству" if sort=="quality" else ""),
         "template": {
             "type": "separate",
-            "layout": "0,0,2,4",
-            "color": "msx-glass",
+            "layout": "0,0,2,6",
+            "color": "#202d3f",
             "iconSize": "medium",
             "imageFiller": "cover"
         },
@@ -1017,6 +1022,8 @@ def input_handler():
             "titleFooter": ""
         }]
     }
+    if items:
+        response["items"].extend([{"title":label,"action":"content:"+action_url("/input",input=input_text,sort=value)} for value,label in [("rating","По рейтингу"),("year","По году"),("quality","По качеству")] if value!=sort])
     return jsonify(response)
 
 # --- /search/<id>.json: данные о фильме + запуск парсинга ---
@@ -1126,7 +1133,7 @@ def series_seasons(item_id):
     series = details.get("_series") if details else None
     if series is None:
         return jsonify({"error":"Сериал не найден"}),404
-    items = [{"title":f"Сезон {season['number']}","titleFooter":f"Серий в каталоге: {len(season['episodes'])}","action":"panel:" + action_url(f"/series/{item_id}/{season['number']}.json")} for season in series["seasons"]]
+    items = [{"title":f"Сезон {season['number']}","titleFooter":f"Серий в каталоге: {len(season['episodes'])}","action":"content:" + action_url(f"/series/{item_id}/{season['number']}.json")} for season in series["seasons"]]
     if not items:
         items = [{"title":"Список сезонов не предоставлен источником"}]
     return series_panel(details["headline"],items)
