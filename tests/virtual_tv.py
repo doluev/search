@@ -108,6 +108,9 @@ with tempfile.TemporaryDirectory() as d:
                 print(f"MSX RENDER {width} {name}: PASS",flush=True)
             try:
                 capture("home","/home.json",titles[0])
+                page.keyboard.press("ArrowRight")
+                page.wait_for_timeout(600)
+                page.screenshot(path=str(out/f"{width}-home-focus.png"))
                 if live:
                     capture("search","/input?"+urlencode({"input":"Гамлет"}),"Гамлет")
                 page.keyboard.press("ArrowRight")

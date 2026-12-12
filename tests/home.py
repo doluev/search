@@ -35,6 +35,16 @@ with tempfile.TemporaryDirectory() as d:
         assert r.status_code==200 and r.mimetype=="image/svg+xml"
         assert "token=" not in item["image"]
     assert client.get("/ui/icon/unknown.svg").status_code==404
+    controls=[i for i in items if i["type"]=="control"]
+    for i in items:
+        updates=i["selection"]["data"]["actions"]
+        assert len(updates)==len(controls)
+        active=[u for u in updates if u["data"]["image"].endswith("-active.svg")]
+        assert len(active)==int(i["type"]=="control")
+        if active:
+            assert active[0]["action"]=="update:content:"+i["id"]
+            assert "#42E4D2" in active[0]["data"]["label"]
+            assert b"#42E4D2" in client.get(urlsplit(active[0]["data"]["image"]).path).data
     occupied=set()
     for item in items:
         x,y,w,h=map(int,item["layout"].split(","))

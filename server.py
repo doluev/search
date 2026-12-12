@@ -142,25 +142,49 @@ UI_ICONS = {
     "build": '<path d="M37 8a13 13 0 0 0-14 17L9 39a8 8 0 0 0 11 11l14-14A13 13 0 0 0 51 22l-9 9-9-9z"/>',
     "language": '<circle cx="32" cy="32" r="23"/><ellipse cx="32" cy="32" rx="11" ry="23"/><path d="M9 32h46M14 20h36M14 44h36"/>',
 }
-def icon_url(name):
-    return BASE_URL.rstrip("/") + "/ui/icon/" + name + ".svg"
+def icon_url(name, active=False):
+    return BASE_URL.rstrip("/") + "/ui/icon/" + name + ("-active" if active else "") + ".svg"
 
 @app.route("/ui/icon/<name>.svg")
 def ui_icon(name):
-    drawing=UI_ICONS.get(name)
+    active=name.endswith("-active")
+    drawing=UI_ICONS.get(name.removesuffix("-active"))
     if drawing is None:
         return Response(status=404)
-    return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="#E2F3F4" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'+drawing+'</svg>',mimetype="image/svg+xml",headers={"Cache-Control":"public, max-age=86400"})
+    return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="'+('#42E4D2' if active else '#E2F3F4')+'" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'+drawing+'</svg>',mimetype="image/svg+xml",headers={"Cache-Control":"public, max-age=86400"})
 
 def ui_control(layout,title,icon,action,color="#24354a"):
     return {"type":"control","layout":layout,"label":title,"color":color,
             "image":icon_url(icon),"imageFiller":"fit","action":action}
 
+def focus_style(items):
+    # MSX selection actions are persistent: reset every other control on focus.
+    controls = []
+    for n,item in enumerate(items):
+        if item.get("action"):
+            item["id"] = "ui-" + str(n)
+        if item.get("type") == "control":
+            controls.append(item)
+    for selected in items:
+        if not selected.get("id"):
+            continue
+        updates=[]
+        for item in controls:
+            active = item is selected
+            icon = item["image"].rsplit("/",1)[1].removesuffix(".svg")
+            updates.append({"action":"update:content:"+item["id"],"data":{
+                "label":("{col:#42E4D2}"+item["label"]+"{col}") if active else item["label"],
+                "image":icon_url(icon,active),
+                "color":"#183F47" if active else item["color"]}})
+        if updates:
+            selected.setdefault("selection",{}).update({"action":"data","data":{"actions":updates}})
+    return items
+
 def detail_response(details, item_id):
     # The cache contains metadata only. Never persist an access token.
     series = details.pop("_series", None)
     card = details["pages"][0]["items"][0]
-    card["imageWidth"] = 3.2
+    card["imageWidth"] = 4
     card["imageFiller"] = "fit"
     card["imageOverlay"] = 0
     card["wrapperColor"] = "#0e1929"
@@ -177,6 +201,7 @@ def detail_response(details, item_id):
             ui_control("8,4,4,1","Мой список","history","content:" + action_url("/watchlist.json"))
         ])
     details["pages"][0]["items"].append(ui_control("8,0,4,2","Сезоны и серии" if series is not None else "Смотреть","play-circle",card["action"],"#157d78"))
+    focus_style(details["pages"][0]["items"])
     return jsonify(details)
 
 def set_status(movie_id, status, data=None):
@@ -334,7 +359,7 @@ def favorites_list():
     for fid, raw in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/favorites/{fid}.json")})
-    return jsonify({"type":"list","headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit"},"items":items or [{"title":"Избранное пока пусто"}]})
+    return jsonify({"type":"list","headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Избранное пока пусто"}]})
 
 @app.route("/favorites/<int:favorite_id>.json")
 def favorite_detail(favorite_id):
@@ -395,7 +420,7 @@ def watchlist_list():
     for fid, raw in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/watchlist/{fid}.json")})
-    return jsonify({"type":"list","headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit"},"items":items or [{"title":"Список пока пуст"}]})
+    return jsonify({"type":"list","headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Список пока пуст"}]})
 
 @app.route("/watchlist/<int:watchlist_id>.json")
 def watchlist_detail(watchlist_id):
@@ -440,7 +465,7 @@ def new_releases():
         logger.warning("Recommendations unavailable: %s", type(exc).__name__)
         return series_panel("Новинки", [{"title":"Источник временно недоступен"}])
     items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"action":"content:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
-    return jsonify({"type":"list","headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit"},"items":items or [{"title":"Нет новинок за выбранный период"}]})
+    return jsonify({"type":"list","headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет новинок за выбранный период"}]})
 
 def new_release_record(kind, ident):
     if kind not in ("movie","tv") or not os.getenv("TMDB_READ_TOKEN","").strip():
@@ -538,7 +563,7 @@ def history_list():
         items.append({"title":"История пока пуста"})
     else:
         items.append({"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")})
-    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit"},"items":items})
+    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items})
 
 @app.route("/history/confirm.json")
 def history_confirm():
@@ -872,7 +897,7 @@ def home():
         m = json.loads(recent[0])
         items.append({"type":"default","layout":"0,1,6,4","color":"#172b42",
                       "titleHeader":"ПРОДОЛЖИТЬ ПРОСМОТР","headline":m["title"],
-                      "text":"Вернуться к фильму","image":m.get("image",""),"imageWidth":2.5,"imageFiller":"fit","imageOverlay":0,
+                      "text":"Вернуться к фильму","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,
                       "action":"content:" + action_url("/input",input=m["title"])})
     else:
         items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
@@ -883,7 +908,7 @@ def home():
         m=json.loads(raw)
         items.append({"type":"separate","layout":f"{6+n*2},1,2,4","color":"#172b42",
                       "title":m["title"],"titleFooter":m.get("year",""),
-                      "image":m.get("image",""),"imageFiller":"fit","selection":{"headline":m["title"]},
+                      "image":m.get("image",""),"imageFiller":"fit","imageOverlay":0,"imagePreload":False,"selection":{"headline":m["title"]},
                       "action":screen(f"/watchlist/{ident}.json")})
     shortcuts = [("Новые фильмы","new-releases","/new.json?kind=movie"),
                  ("Новые сериалы","tv","/new.json?kind=tv"),
@@ -910,7 +935,7 @@ def home():
         items[3]=tile("8,0,4,1","Новые сериалы","", "content:"+action_url("/new.json",kind="tv"))
         items.extend([tile("0,5,6,1","Новые фильмы","", "content:"+action_url("/new.json",kind="movie")),
                       tile("6,5,6,1","Проверка телевизора","build",screen("/msx-test.json"))])
-    return jsonify({"type":"pages","headline":"Media Center","pages":[{"items":items}]})
+    return jsonify({"type":"pages","headline":"Media Center","pages":[{"items":focus_style(items)}]})
 
 @app.route("/continue.json")
 def continue_list():
@@ -922,7 +947,7 @@ def continue_list():
     for (raw,) in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"content:" + action_url("/input",input=meta["title"])})
-    return jsonify({"type":"list","headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit"},"items":items or [{"title":"Нет незавершённых просмотров"}]})
+    return jsonify({"type":"list","headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет незавершённых просмотров"}]})
 
 @app.route("/preferences.json")
 def preferences():
@@ -1049,7 +1074,9 @@ def input_handler():
             "type": "separate",
             "layout": "0,0,2,4",
             "color": "#202d3f",
-            "imageFiller": "fit"
+            "imageFiller": "fit",
+            "imageOverlay": 0,
+            "imagePreload": False
         },
         "items": items or [{
             "title": "Ничего не найдено",
