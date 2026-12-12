@@ -32,6 +32,8 @@ jobs:
         run: PYTHONPATH=. python tests/favorites.py
       - name: Playback event history and local resume
         run: PYTHONPATH=. python tests/history.py
+      - name: MSX home and start object
+        run: PYTHONPATH=. python tests/home.py
       - name: Syntax, health, cache and search
         run: |
           python -m py_compile server.py

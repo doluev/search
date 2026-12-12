@@ -496,8 +496,57 @@ def root():
     return jsonify({
         "service": "Movie Search API",
         "status": "running",
-        "endpoints": ["/input", "/search/<id>.json", "/video.json", "/health", "/msx-test.json"]
+        "endpoints": ["/input", "/search/<id>.json", "/video.json", "/health", "/msx-test.json", "/home.json", "/msx/start.json"]
     }), 200
+
+@app.route("/msx/start.json")
+def msx_start():
+    return jsonify({"name":"Media Center","version":"2.0.0","parameter":"content:" + action_url("/home.json")})
+
+def keyboard_action(language="ru"):
+    # The MSX plugin replaces the literal {INPUT}; urlencode must not escape it.
+    url = action_url("/input")
+    url += ("&" if "?" in url else "?") + "input={INPUT}"
+    return "content:request:interaction:" + url + "|default|" + language + "|Поиск фильма||||Введите название@https://msx.benzac.de/interaction/input.html"
+
+@app.route("/home.json")
+def home():
+    items = [
+        {"title":"Поиск","titleFooter":"Русская клавиатура","icon":"search","action":keyboard_action()},
+        {"title":"Search","titleFooter":"English keyboard","icon":"search","action":keyboard_action("en")}
+    ]
+    if API_TOKEN:
+        items.extend([
+            {"title":"Избранное","icon":"star","action":"panel:" + action_url("/favorites.json")},
+            {"title":"История просмотра","icon":"history","action":"panel:" + action_url("/history.json")},
+            {"title":"Продолжить просмотр","icon":"play-circle","action":"panel:" + action_url("/continue.json")},
+            {"title":"Приватность и настройки","icon":"settings","action":"panel:" + action_url("/preferences.json")}
+        ])
+    items.append({"title":"Проверка телевизора","icon":"build","action":"panel:" + action_url("/msx-test.json")})
+    return jsonify({"type":"pages","headline":"Media Center","template":{"type":"button","layout":"0,0,4,2","color":"msx-glass"},"items":items})
+
+@app.route("/continue.json")
+def continue_list():
+    if not API_TOKEN:
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        rows = db.execute("SELECT metadata FROM watch_history WHERE owner_id=? AND state=1 AND updated>? ORDER BY updated DESC LIMIT 200",(g.owner_id,time.time()-180*86400)).fetchall()
+    items = []
+    for (raw,) in rows:
+        meta = json.loads(raw)
+        items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"panel:" + action_url("/input",input=meta["title"])})
+    return jsonify({"type":"list","headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass"},"items":items or [{"title":"Нет незавершённых просмотров"}]})
+
+@app.route("/preferences.json")
+def preferences():
+    if not API_TOKEN:
+        return jsonify({"error":"Configure authentication first"}),403
+    return series_panel("Приватность и настройки",[
+        {"title":"История: до 200 записей / 180 дней"},
+        {"title":"Позиция видео сохраняется на телевизоре"},
+        {"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")},
+        {"title":"Открыть избранное","action":"panel:" + action_url("/favorites.json")}
+    ])
 
 # --- Health check ---
 @app.route("/health")
