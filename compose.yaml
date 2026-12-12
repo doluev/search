@@ -9,6 +9,7 @@ services:
       BASE_URL: "${BASE_URL:?Set BASE_URL in .env}"
       MSX_API_TOKEN: "${MSX_API_TOKEN:?Set MSX_API_TOKEN in .env}"
       CACHE_DB: /data/cache.sqlite3
+      TMDB_READ_TOKEN: "${TMDB_READ_TOKEN:-}"
       MAX_BROWSER_JOBS: "${MAX_BROWSER_JOBS:-1}"
       MAX_PENDING_JOBS: "${MAX_PENDING_JOBS:-4}"
       MAX_USER_JOBS: "${MAX_USER_JOBS:-2}"

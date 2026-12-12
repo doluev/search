@@ -1,3 +1,4 @@
+from recommendations import recent_titles
 from flask import Flask, request, jsonify, g, has_request_context, send_from_directory
 from series_metadata import parse_series
 from concurrent.futures import ThreadPoolExecutor
@@ -81,6 +82,8 @@ def database():
                         db.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)")
                         db.execute("CREATE TABLE IF NOT EXISTS favorites (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, added REAL NOT NULL, UNIQUE(owner_id,catalog_key))")
                         db.execute("CREATE INDEX IF NOT EXISTS favorites_owner ON favorites(owner_id,added DESC)")
+                        db.execute("CREATE TABLE IF NOT EXISTS watchlist (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, added REAL NOT NULL, UNIQUE(owner_id,catalog_key))")
+                        db.execute("CREATE INDEX IF NOT EXISTS watchlist_owner ON watchlist(owner_id,added DESC)")
                         db.execute("CREATE TABLE IF NOT EXISTS playback_tickets (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL, state INTEGER NOT NULL DEFAULT 0)")
                         db.execute("CREATE INDEX IF NOT EXISTS playback_expiry ON playback_tickets(expires)")
                         db.execute("CREATE TABLE IF NOT EXISTS watch_history (owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, playback_id TEXT NOT NULL, session_time REAL NOT NULL, updated REAL NOT NULL, state INTEGER NOT NULL, PRIMARY KEY(owner_id,catalog_key))")
@@ -138,7 +141,8 @@ def detail_response(details, item_id):
         details["pages"][0]["items"].extend([
             {"type":"button","layout":"8,0,4,1","title":"В избранное","action":"execute:" + action_url(f"/favorites/add/{item_id}")},
             {"type":"button","layout":"8,1,4,1","title":"Моё избранное","action":"panel:" + action_url("/favorites.json")},
-            {"type":"button","layout":"8,2,4,1","title":"История просмотра","action":"panel:" + action_url("/history.json")}
+            {"type":"button","layout":"8,2,4,1","title":"История просмотра","action":"panel:" + action_url("/history.json")},
+            {"type":"button","layout":"8,3,4,1","title":"Хочу посмотреть","action":"execute:" + action_url(f"/watchlist/add/{item_id}")}
         ])
     return jsonify(details)
 
@@ -220,7 +224,7 @@ def require_token():
     g.access_token = token
     if request.endpoint == "diagnostic_status" and not is_admin:
         return jsonify({"error": "Forbidden"}), 403
-    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event"):
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event", "watchlist_list", "watchlist_detail", "watchlist_add", "watchlist_remove", "new_releases", "new_release_detail", "new_release_save"):
         now = time.monotonic()
         with rate_lock:
             for uid, window in list(request_windows.items()):
@@ -323,6 +327,125 @@ def favorite_remove(favorite_id):
     if not removed:
         return jsonify({"error":"Не найдено"}),404
     return msx_action("panel:" + action_url("/favorites.json"))
+
+@app.route("/watchlist/add/<int:item_id>", methods=["POST"])
+def watchlist_add(item_id):
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    entry = owned_movie(item_id)
+    if not entry or not entry["detail_data"]:
+        return jsonify({"error":"Карточка не найдена"}),404
+    details = entry["detail_data"]
+    card = details["pages"][0]["items"][0]
+    snapshot = {"title":details["headline"],"subtitle":details["pages"][0].get("headline",""),"text":card.get("text",""),"rating":card.get("title",""),"year":card.get("titleFooter",""),"genres":card.get("titleHeader",""),"image":card.get("image","")}
+    key = hashlib.sha256(entry["url"].encode()).hexdigest()
+    return save_watchlist(key, snapshot)
+
+
+def save_watchlist(key, snapshot):
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        count = db.execute("SELECT COUNT(*) FROM watchlist WHERE owner_id=?", (g.owner_id,)).fetchone()[0]
+        exists = db.execute("SELECT id FROM watchlist WHERE owner_id=? AND catalog_key=?", (g.owner_id,key)).fetchone()
+        if count >= 500 and not exists:
+            return msx_action("warn:Достигнут лимит списка (500)")
+        db.execute("INSERT INTO watchlist(owner_id,catalog_key,metadata,added) VALUES (?,?,?,?) ON CONFLICT(owner_id,catalog_key) DO UPDATE SET metadata=excluded.metadata", (g.owner_id,key,json.dumps(snapshot,ensure_ascii=False),time.time()))
+    return msx_action("success:Добавлено в «Хочу посмотреть»")
+
+@app.route("/watchlist.json")
+def watchlist_list():
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        rows = db.execute("SELECT id,metadata FROM watchlist WHERE owner_id=? ORDER BY added DESC,id DESC", (g.owner_id,)).fetchall()
+    items = []
+    for fid, raw in rows:
+        meta = json.loads(raw)
+        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"panel:" + action_url(f"/watchlist/{fid}.json")})
+    return jsonify({"type":"list","headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass"},"items":items or [{"title":"Список пока пуст"}]})
+
+@app.route("/watchlist/<int:watchlist_id>.json")
+def watchlist_detail(watchlist_id):
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        row = db.execute("SELECT metadata FROM watchlist WHERE id=? AND owner_id=?", (watchlist_id,g.owner_id)).fetchone()
+    if not row:
+        return jsonify({"error":"Не найдено"}),404
+    m = json.loads(row[0])
+    return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":m["subtitle"],"items":[
+        {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleHeader":m["genres"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
+        {"type":"button","layout":"8,0,4,1","title":"Убрать из списка","action":"execute:" + action_url(f"/watchlist/remove/{watchlist_id}")},
+        {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"panel:" + action_url("/input",input=m["title"])}
+    ]}]})
+
+@app.route("/watchlist/remove/<int:watchlist_id>", methods=["POST"])
+def watchlist_remove(watchlist_id):
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        removed = db.execute("DELETE FROM watchlist WHERE id=? AND owner_id=?", (watchlist_id,g.owner_id)).rowcount
+    if not removed:
+        return jsonify({"error":"Не найдено"}),404
+    return msx_action("panel:" + action_url("/watchlist.json"))
+
+@app.route("/new.json")
+def new_releases():
+    kind = request.args.get("kind", "")
+    if kind not in ("movie", "tv"):
+        return series_panel("Рекомендации и новинки", [
+            {"title":"Новые фильмы","action":"panel:" + action_url("/new.json",kind="movie")},
+            {"title":"Новые сериалы","action":"panel:" + action_url("/new.json",kind="tv")},
+            {"title":"Данные: TMDB — не гарантия наличия в каталоге"},
+            {"title":"О TMDB","action":"panel:" + action_url("/new/about.json")}
+        ])
+    if not os.getenv("TMDB_READ_TOKEN", "").strip():
+        return series_panel("Новинки", [{"title":"Источник ещё не настроен: TMDB_READ_TOKEN"}])
+    try:
+        records = recent_titles(kind)
+    except Exception as exc:
+        logger.warning("Recommendations unavailable: %s", type(exc).__name__)
+        return series_panel("Новинки", [{"title":"Источник временно недоступен"}])
+    items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"action":"panel:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
+    return jsonify({"type":"list","headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass"},"items":items or [{"title":"Нет новинок за выбранный период"}]})
+
+def new_release_record(kind, ident):
+    if kind not in ("movie","tv") or not os.getenv("TMDB_READ_TOKEN","").strip():
+        return None
+    try:
+        return next((m for m in recent_titles(kind) if m["id"] == ident), None)
+    except Exception as exc:
+        logger.warning("Recommendations unavailable: %s",type(exc).__name__)
+        return None
+
+@app.route("/new/<kind>/<int:ident>.json")
+def new_release_detail(kind,ident):
+    m = new_release_record(kind,ident)
+    if not m:
+        return jsonify({"error":"Новинка не найдена; откройте список заново"}),404
+    items = [
+        {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
+        {"type":"button","layout":"8,0,4,1","title":"Найти в каталоге","action":"panel:" + action_url("/input",input=m["title"])}
+    ]
+    if API_TOKEN:
+        items.append({"type":"button","layout":"8,1,4,1","title":"Хочу посмотреть","action":"execute:" + action_url(f"/new/{kind}/{ident}/save")})
+    return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":"TMDB • "+m["subtitle"],"items":items}]})
+
+@app.route("/new/<kind>/<int:ident>/save",methods=["POST"])
+def new_release_save(kind,ident):
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    m = new_release_record(kind,ident)
+    if not m:
+        return jsonify({"error":"Новинка не найдена"}),404
+    return save_watchlist(f"tmdb:{kind}:{ident}",{k:v for k,v in m.items() if k != "id"})
+
+@app.route("/new/about.json")
+def new_about():
+    return series_panel("О приложении",[
+        {"title":"TMDB","titleFooter":"https://www.themoviedb.org/"},
+        {"title":"This product uses the TMDB API but is not endorsed or certified by TMDB."}
+    ])
 
 def resume_key(owner, catalog_key):
     return "msx-" + hashlib.sha256((owner + ":" + catalog_key).encode()).hexdigest()[:40]
@@ -702,10 +825,12 @@ def home():
     if API_TOKEN:
         items.extend([
             {"title":"Избранное","icon":"star","action":"panel:" + action_url("/favorites.json")},
+            {"title":"Хочу посмотреть","icon":"bookmark","action":"panel:" + action_url("/watchlist.json")},
             {"title":"История просмотра","icon":"history","action":"panel:" + action_url("/history.json")},
             {"title":"Продолжить просмотр","icon":"play-circle","action":"panel:" + action_url("/continue.json")},
             {"title":"Приватность и настройки","icon":"settings","action":"panel:" + action_url("/preferences.json")}
         ])
+    items.append({"title":"Рекомендации и новинки","icon":"new-releases","action":"panel:" + action_url("/new.json")})
     items.append({"title":"Проверка телевизора","icon":"build","action":"panel:" + action_url("/msx-test.json")})
     return jsonify({"type":"pages","headline":"Media Center","template":{"type":"button","layout":"0,0,4,2","color":"msx-glass"},"items":items})
 

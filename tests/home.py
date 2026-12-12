@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as d:
     start = client.get("/msx/start.json",query_string={"token":a}).json
     assert start["parameter"] == "content:https://media.example.org/home.json?token="+a
     page = client.get("/home.json",query_string={"token":a}).json
-    assert len(page["items"]) == 7
+    assert len(page["items"]) == 9
     for item in page["items"][:2]:
         action = item["action"]
         assert "input={INPUT}" in action and "%7BINPUT%7D" not in action

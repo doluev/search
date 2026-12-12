@@ -30,6 +30,8 @@ jobs:
         run: PYTHONPATH=. python tests/series_probe.py
       - name: Personal favorites and access control
         run: PYTHONPATH=. python tests/favorites.py
+      - name: Watchlist and release recommendations
+        run: PYTHONPATH=. python tests/watchlist.py
       - name: Playback event history and local resume
         run: PYTHONPATH=. python tests/history.py
       - name: MSX home and start object
