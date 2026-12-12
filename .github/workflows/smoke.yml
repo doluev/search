@@ -31,6 +31,13 @@ jobs:
               client = server.app.test_client()
               assert client.get('/health').status_code == 200
               assert client.get('/input?input=test').status_code == 401
+              assert client.get('/status.json').status_code == 401
+              diagnostic = client.get('/status.json', query_string={'token':'test-only'})
+              assert diagnostic.status_code == 200
+              assert diagnostic.json['http']['http_4xx'] >= 2
+              assert diagnostic.json['browser_job_limit'] >= 1
+              assert 'cache_records_by_stored_status' in diagnostic.json
+              print('PROTECTED DIAGNOSTICS: PASS')
               fixture = '<ul class="items with_spacer"><li class="item"><div class="title"><a href="/film">Sample</a></div><div class="year">2020</div><div class="rating">7.5</div></li></ul>'
               response = Mock(text=fixture)
               with patch('server.requests.get', return_value=response):

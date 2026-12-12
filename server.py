@@ -29,6 +29,9 @@ MAX_RESULTS = 100
 browser_slots = threading.BoundedSemaphore(int(os.environ.get("MAX_BROWSER_JOBS", "1")))
 job_lock = threading.Lock()
 schema_lock = threading.Lock()
+metrics_lock = threading.Lock()
+started_at = time.monotonic()
+metrics = {"requests": 0, "http_2xx": 0, "http_3xx": 0, "http_4xx": 0, "http_5xx": 0}
 API_TOKEN = os.environ.get("MSX_API_TOKEN", "")
 BASE_URL = os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "http://127.0.0.1:5000"
 if not BASE_URL.startswith(("http://", "https://")):
@@ -72,6 +75,8 @@ def action_url(path, **params):
 
 @app.before_request
 def require_token():
+    if request.endpoint == "diagnostic_status" and not API_TOKEN:
+        return jsonify({"error": "Diagnostics disabled without configured token"}), 403
     if API_TOKEN and request.endpoint != "health_check":
         if not hmac.compare_digest(request.args.get("token", "").encode(), API_TOKEN.encode()):
             return jsonify({"error": "Unauthorized"}), 401
@@ -429,8 +434,21 @@ def video_handler():
 
     return jsonify({"error": "Неизвестный статус парсинга"}), 500
 
+@app.route("/status.json")
+def diagnostic_status():
+    with database() as db:
+        rows = db.execute("SELECT COALESCE(status, 'new'), COUNT(*) FROM movies WHERE expires > ? GROUP BY status", (time.time(),)).fetchall()
+    with metrics_lock:
+        counts = dict(metrics)
+    return jsonify({"status": "ok", "uptime_seconds": int(time.monotonic() - started_at), "http": counts, "cache_records_by_stored_status": dict(rows), "browser_job_limit": int(os.environ.get("MAX_BROWSER_JOBS", "1")), "counters_reset_on_restart": True})
+
 @app.after_request
 def after_request(response):
+    with metrics_lock:
+        metrics["requests"] += 1
+        key = "http_" + str(response.status_code // 100) + "xx"
+        if key in metrics:
+            metrics[key] += 1
     response.headers.add("Access-Control-Allow-Origin", os.environ.get("CORS_ORIGIN", "*"))
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
