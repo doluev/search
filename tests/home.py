@@ -17,12 +17,14 @@ with tempfile.TemporaryDirectory() as d:
     assert start["parameter"] == "content:https://media.example.org/home.json?token="+a
     page = client.get("/home.json",query_string={"token":a}).json
     items=page["pages"][0]["items"]
-    assert len(items)==11
-    action=items[0]["action"]
-    assert "input={INPUT}" in action and "%7BINPUT%7D" not in action
-    assert "token="+a in action
-    assert action.endswith("@https://msx.benzac.de/interaction/input.html")
-    for item in items[1:]:
+    assert len(items)==12
+    for item,lang in zip(items[:2],("ru","en")):
+        action=item["action"]
+        assert "input={INPUT}" in action and "%7BINPUT%7D" not in action
+        assert "token="+a in action
+        assert "|default|"+lang+"|" in action
+        assert action.endswith("@https://msx.benzac.de/interaction/input.html")
+    for item in items[2:]:
         url=urlsplit(item["action"].removeprefix("panel:"))
         assert parse_qs(url.query)["token"] == [a]
         assert client.get(url.path+"?"+url.query).status_code==200

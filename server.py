@@ -133,18 +133,19 @@ def detail_response(details, item_id):
     # The cache contains metadata only. Never persist an access token.
     series = details.pop("_series", None)
     card = details["pages"][0]["items"][0]
+    card["imageWidth"] = 3
+    card["color"] = "#202d3f"
     if series is not None:
         card["action"] = "panel:" + action_url(f"/series/{item_id}.json")
     else:
         card["action"] = "panel:" + action_url("/video.json", id=item_id)
     if API_TOKEN:
         details["pages"][0]["items"].extend([
-            {"type":"button","layout":"8,2,4,1","title":"В избранное","action":"execute:" + action_url(f"/favorites/add/{item_id}")},
-            {"type":"button","layout":"8,1,4,1","title":"Хочу посмотреть","icon":"bookmark","action":"execute:" + action_url(f"/watchlist/add/{item_id}")},
-            {"type":"button","layout":"8,3,4,1","title":"Мой список","action":"panel:" + action_url("/watchlist.json")},
-            {"type":"button","layout":"8,4,4,1","title":"Избранное","action":"panel:" + action_url("/favorites.json")}
+            {"type":"button","layout":"8,3,4,1","title":"В избранное","color":"#24354a","action":"execute:" + action_url(f"/favorites/add/{item_id}")},
+            {"type":"button","layout":"8,2,4,1","title":"Хочу посмотреть","color":"#24354a","action":"execute:" + action_url(f"/watchlist/add/{item_id}")},
+            {"type":"button","layout":"8,4,4,1","title":"Мой список","color":"#24354a","action":"panel:" + action_url("/watchlist.json")}
         ])
-    details["pages"][0]["items"].append({"type":"button","layout":"8,0,4,1","title":"Сезоны и серии" if series is not None else "Смотреть","icon":"play-circle","action":card["action"]})
+    details["pages"][0]["items"].append({"type":"button","layout":"8,0,4,2","title":"Сезоны и серии" if series is not None else "Смотреть","color":"#176b83","action":card["action"]})
     return jsonify(details)
 
 def set_status(movie_id, status, data=None):
@@ -821,13 +822,14 @@ def keyboard_action(language="ru"):
 def home():
     # Keep the first screen local and fast: no catalog or TMDB HTTP requests.
     def tile(layout, title, icon, action, footer=""):
-        return {"type":"button","layout":layout,"title":title,"icon":icon,
-                "iconSize":"medium","titleFooter":footer,"action":action}
+        return {"type":"button","layout":layout,"title":title,"color":"#24354a",
+                "titleFooter":footer,"action":action}
     def panel(path):
         return "panel:" + action_url(path)
     items = [
-        tile("0,0,4,1","Поиск","search",keyboard_action()),
-        tile("4,0,4,1","Новинки","new-releases",panel("/new.json")),
+        tile("0,0,2,1","Поиск RU","",keyboard_action()),
+        tile("2,0,2,1","ENG","",keyboard_action("en")),
+        tile("4,0,4,1","Новинки","",panel("/new.json")),
         tile("8,0,4,1","Продолжить","play-circle",panel("/continue.json") if API_TOKEN else panel("/new.json"))
     ]
     recent = None
@@ -838,12 +840,12 @@ def home():
             saved = db.execute("SELECT id,metadata FROM watchlist WHERE owner_id=? ORDER BY added DESC,id DESC LIMIT 3",(g.owner_id,)).fetchall()
     if recent:
         m = json.loads(recent[0])
-        items.append({"type":"default","layout":"0,1,6,4","color":"msx-glass",
+        items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
                       "titleHeader":"ПРОДОЛЖИТЬ ПРОСМОТР","headline":m["title"],
-                      "text":"Вернуться к фильму","image":m.get("image",""),"imageWidth":2,
+                      "text":"Снова открыть карточку фильма","image":m.get("image",""),"imageWidth":2,
                       "action":"panel:" + action_url("/input",input=m["title"])})
     else:
-        items.append({"type":"default","layout":"0,1,6,4","color":"msx-glass",
+        items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
                       "titleHeader":"MEDIA CENTER","headline":"Что посмотрим сегодня?",
                       "text":"Откройте новинки или найдите фильм на вечер.",
                       "action":panel("/new.json")})
@@ -866,17 +868,17 @@ def home():
         else:
             action=panel(path)
         items.append({"type":"default","layout":f"{6+n*2},1,2,4","color":"msx-glass",
-                      "title":title,"icon":icon,"iconSize":"large","action":action})
+                      "title":title,"icon":icon,"iconSize":"medium","separation":true,"action":action})
     if API_TOKEN:
         items.extend([
-            tile("0,5,3,1","Хочу посмотреть","bookmark",panel("/watchlist.json")),
+            tile("0,5,3,1","Мой список","bookmark",panel("/watchlist.json")),
             tile("3,5,3,1","Избранное","star",panel("/favorites.json")),
             tile("6,5,3,1","История","history",panel("/history.json")),
             tile("9,5,3,1","Настройки","settings",panel("/preferences.json"))
         ])
     else:
-        items[2]=tile("8,0,4,1","Search EN","search",keyboard_action("en"))
-        items.extend([tile("0,5,6,1","Поиск EN","search",keyboard_action("en")),
+        items[3]=tile("8,0,4,1","Новые сериалы","", "panel:"+action_url("/new.json",kind="tv"))
+        items.extend([tile("0,5,6,1","Новые фильмы","", "panel:"+action_url("/new.json",kind="movie")),
                       tile("6,5,6,1","Проверка телевизора","build",panel("/msx-test.json"))])
     return jsonify({"type":"pages","headline":"Media Center","pages":[{"items":items}]})
 
@@ -901,7 +903,6 @@ def preferences():
         {"title":"Позиция видео сохраняется на телевизоре"},
         {"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")},
         {"title":"Открыть избранное","action":"panel:" + action_url("/favorites.json")},
-        {"title":"Поиск — English keyboard","action":keyboard_action("en")},
         {"title":"Проверка телевизора","action":"panel:" + action_url("/msx-test.json")},
         {"title":"Отвязать телевизор","action":"panel:" + action_url("/pair/confirm.json")}
     ])
