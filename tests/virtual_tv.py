@@ -90,6 +90,9 @@ with tempfile.TemporaryDirectory() as d:
                 if u.path.startswith("/poster/"):
                     n=int(u.path.rsplit("/",1)[1].split(".")[0])
                     return r.fulfill(status=200,headers=cors,content_type="image/png",body=images[n])
+                if u.path.startswith("/ui/icon/"):
+                    resp=client.get(u.path)
+                    return r.fulfill(status=resp.status_code,headers=cors,content_type=resp.content_type,body=resp.data)
                 if live and u.path=="/video.json":
                     return r.fulfill(status=403,headers=cors,body="Playback disabled in metadata test")
                 with patch("server.recent_titles",return_value=records),patch("server.start_async_parsing"):

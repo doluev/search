@@ -28,6 +28,13 @@ with tempfile.TemporaryDirectory() as d:
         url=urlsplit(item["action"].removeprefix("content:"))
         assert parse_qs(url.query)["token"] == [a]
         assert client.get(url.path+"?"+url.query).status_code==200
+    for item in items[:4]+items[-4:]:
+        assert item["type"]=="control" and item["image"].endswith(".svg")
+        u=urlsplit(item["image"])
+        r=client.get(u.path)
+        assert r.status_code==200 and r.mimetype=="image/svg+xml"
+        assert "token=" not in item["image"]
+    assert client.get("/ui/icon/unknown.svg").status_code==404
     occupied=set()
     for item in items:
         x,y,w,h=map(int,item["layout"].split(","))
