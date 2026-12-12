@@ -868,7 +868,7 @@ def home():
         else:
             action=panel(path)
         items.append({"type":"default","layout":f"{6+n*2},1,2,4","color":"msx-glass",
-                      "title":title,"icon":icon,"iconSize":"medium","separation":true,"action":action})
+                      "title":title,"icon":icon,"iconSize":"medium","separation":True,"action":action})
     if API_TOKEN:
         items.extend([
             tile("0,5,3,1","Мой список","bookmark",panel("/watchlist.json")),
