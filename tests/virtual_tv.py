@@ -1,5 +1,5 @@
 """Render actual MSX web client against the application's isolated Flask routes.
-No real catalog, user accounts or secrets are used."""
+Default: synthetic fixtures. MSX_LIVE_METADATA=1: real catalog metadata only; no playback."""
 import os, json, tempfile, time, base64, datetime
 from pathlib import Path
 from unittest.mock import patch, Mock
@@ -7,7 +7,8 @@ from urllib.parse import urlsplit, urlencode
 from playwright.sync_api import sync_playwright
 from PIL import Image, ImageDraw
 
-out=Path("tv-screenshots")
+live=os.getenv("MSX_LIVE_METADATA")=="1"
+out=Path("tv-live-screenshots" if live else "tv-screenshots")
 out.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory() as d:
     os.environ.update(CACHE_DB=d+"/test.sqlite3",MSX_API_TOKEN="test-admin",
@@ -23,19 +24,45 @@ with tempfile.TemporaryDirectory() as d:
         return f'<h1>{titles[n]}</h1><div class="poster"><img src="{poster(n)}"></div><div class="info_item"><span class="key">год</span><span class="value">2026</span></div><div class="body" itemprop="description">Учебный фильм о путешествии и открытиях. Данные созданы специально для проверки интерфейса.</div>'
     with server.database() as db:
         owner=db.execute("SELECT id FROM users WHERE name='visual-test'").fetchone()[0]
-    ids=[]
-    for n in range(6):
-        mid=server.cache_movie("https://example.org/fixture/"+str(n),"8.2",owner)
-        with patch("server.requests.get",return_value=Mock(text=html(n))),patch("server.start_async_parsing"):
-            assert client.get(f"/search/{mid}.json",query_string=q).status_code==200
-        ids.append(mid)
-        if n in (1,2,3):
+    if live:
+        ids=[]
+        titles=[]
+        metadata=[]
+        for query in ("Интерстеллар","Дюна","Начало","Гамлет"):
+            r=client.get("/input",query_string={**q,"input":query})
+            assert r.status_code==200, (query,r.status_code)
+            candidates=[i for i in r.json["items"] if i.get("action")]
+            assert candidates,query
+            mid=int(urlsplit(candidates[0]["action"].removeprefix("panel:")).path.split("/")[-1].split(".")[0])
+            with patch("server.start_async_parsing"):
+                detail=client.get(f"/search/{mid}.json",query_string=q)
+            assert detail.status_code==200,(query,detail.status_code)
+            card=detail.json["pages"][0]["items"][0]
+            m={"title":detail.json["headline"],"image":card.get("image",""),"year":card.get("titleFooter","")}
+            ids.append(mid)
+            titles.append(m["title"])
+            metadata.append(m)
             assert client.post(f"/watchlist/add/{mid}",query_string=q).status_code==200
-        if n in (0,4):
-            assert client.post(f"/favorites/add/{mid}",query_string=q).status_code==200
-    with server.database() as db:
-        db.execute("INSERT INTO watch_history(owner_id,catalog_key,metadata,playback_id,session_time,updated,state) VALUES(?,?,?,?,?,?,?)",(owner,"fixture",json.dumps({"title":titles[0],"image":poster(0)}),"fixture",time.time(),time.time(),1))
-    records=[{"id":i+1,"title":t,"image":poster(i),"year":"2026","text":"Тестовая карточка","rating":"TMDB: 8.2","subtitle":t,"genres":""} for i,t in enumerate(titles)]
+            if len(ids)<=2:
+                assert client.post(f"/favorites/add/{mid}",query_string=q).status_code==200
+        with server.database() as db:
+            db.execute("INSERT INTO watch_history(owner_id,catalog_key,metadata,playback_id,session_time,updated,state) VALUES(?,?,?,?,?,?,?)",(owner,"live-demo",json.dumps(metadata[0]),"test",time.time(),time.time(),1))
+        records=[]
+        (out/"metadata.json").write_text(json.dumps(metadata,ensure_ascii=False,indent=2),encoding="utf-8")
+    else:
+        ids=[]
+        for n in range(6):
+            mid=server.cache_movie("https://example.org/fixture/"+str(n),"8.2",owner)
+            with patch("server.requests.get",return_value=Mock(text=html(n))),patch("server.start_async_parsing"):
+                assert client.get(f"/search/{mid}.json",query_string=q).status_code==200
+            ids.append(mid)
+            if n in (1,2,3):
+                assert client.post(f"/watchlist/add/{mid}",query_string=q).status_code==200
+            if n in (0,4):
+                assert client.post(f"/favorites/add/{mid}",query_string=q).status_code==200
+        with server.database() as db:
+            db.execute("INSERT INTO watch_history(owner_id,catalog_key,metadata,playback_id,session_time,updated,state) VALUES(?,?,?,?,?,?,?)",(owner,"fixture",json.dumps({"title":titles[0],"image":poster(0)}),"fixture",time.time(),time.time(),1))
+        records=[{"id":i+1,"title":t,"image":poster(i),"year":"2026","text":"Тестовая карточка","rating":"TMDB: 8.2","subtitle":t,"genres":""} for i,t in enumerate(titles)]
     images={}
     import io
     for i in range(6):
@@ -51,7 +78,7 @@ with tempfile.TemporaryDirectory() as d:
     cors={"Access-Control-Allow-Origin":"*","Access-Control-Allow-Methods":"GET, POST, OPTIONS","Access-Control-Allow-Headers":"*","Access-Control-Allow-Private-Network":"true"}
     with sync_playwright() as p:
         browser=p.chromium.launch(headless=True)
-        for width,height in [(1920,1080),(3840,2160)]:
+        for width,height in ([(1920,1080)] if live else [(1920,1080),(3840,2160)]):
             context=browser.new_context(viewport={"width":width,"height":height},device_scale_factor=1)
             page=context.new_page()
             logs=[]
@@ -63,6 +90,8 @@ with tempfile.TemporaryDirectory() as d:
                 if u.path.startswith("/poster/"):
                     n=int(u.path.rsplit("/",1)[1].split(".")[0])
                     return r.fulfill(status=200,headers=cors,content_type="image/png",body=images[n])
+                if live and u.path=="/video.json":
+                    return r.fulfill(status=403,headers=cors,body="Playback disabled in metadata test")
                 with patch("server.recent_titles",return_value=records),patch("server.start_async_parsing"):
                     resp=client.open(u.path+("?" + u.query if u.query else ""),method=r.request.method,data=r.request.post_data)
                 r.fulfill(status=resp.status_code,headers=cors,content_type=resp.content_type,body=resp.data)
@@ -71,19 +100,22 @@ with tempfile.TemporaryDirectory() as d:
                 target=server.BASE_URL+path+("&" if "?" in path else "?")+urlencode(q)
                 page.goto("https://msx.benzac.de/?"+urlencode({"start":"content:"+target,"animate":"0"}),wait_until="domcontentloaded",timeout=60000)
                 page.get_by_text(expected,exact=True).first.wait_for(state="visible",timeout=30000)
-                page.wait_for_timeout(800)
+                page.wait_for_timeout(2200 if live else 800)
                 page.screenshot(path=str(out/f"{width}-{name}.png"))
                 print(f"MSX RENDER {width} {name}: PASS",flush=True)
             try:
-                capture("home","/home.json","Северное сияние")
+                capture("home","/home.json",titles[0])
+                if live:
+                    capture("search","/input?"+urlencode({"input":"Гамлет"}),"Гамлет")
                 page.keyboard.press("ArrowRight")
                 page.keyboard.press("ArrowDown")
                 page.wait_for_timeout(400)
                 page.screenshot(path=str(out/f"{width}-remote-focus.png"))
                 capture("film",f"/search/{ids[0]}.json","Смотреть")
-                capture("watchlist","/watchlist.json","Последний маяк")
-                capture("favorites","/favorites.json","Северное сияние")
-                capture("new","/new.json?kind=movie","Город будущего")
+                capture("watchlist","/watchlist.json",titles[1])
+                capture("favorites","/favorites.json",titles[0])
+                if not live:
+                    capture("new","/new.json?kind=movie","Город будущего")
                 capture("settings","/preferences.json","Проверка телевизора")
             except Exception:
                 page.screenshot(path=str(out/f"{width}-failure.png"))
