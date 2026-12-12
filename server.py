@@ -76,9 +76,11 @@ def retry_panel(movie_id, message):
     ]})
 
 def get_domain():
-    today = datetime.today()
-    date_str = today.strftime("%d%m%y")
-    return f"https://kinovod{date_str}.pro"
+    # Previous date-based domain (disabled):
+    # today = datetime.today()
+    # date_str = today.strftime("%d%m%y")
+    # return f"https://kinovod{date_str}.pro"
+    return "https://www.kinovod.xyz"
 
 def clean_title(title):
     if not title:
