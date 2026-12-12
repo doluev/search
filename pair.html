@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><title>Media Center — подключение</title>
+<meta name="referrer" content="no-referrer">
+<script src="https://msx.benzac.de/js/tvx-plugin.min.js"></script>
+</head><body><script>
+(function () {
+    "use strict";
+    var key = "media-center-device-v1", memory = "", persistent = true;
+    function load() {
+        try { return window.localStorage.getItem(key) || memory; }
+        catch (e) { persistent = false; return memory; }
+    }
+    function save(value) {
+        memory = value || "";
+        try {
+            if (value) { window.localStorage.setItem(key, value); }
+            else { window.localStorage.removeItem(key); }
+        } catch (e) { persistent = false; }
+    }
+    function request(path, body, secret, cb) {
+        var xhr = new XMLHttpRequest();
+        xhr.open(body === null ? "GET" : "POST", path, true);
+        xhr.timeout = 12000;
+        if (body !== null) { xhr.setRequestHeader("Content-Type","application/json"); }
+        if (secret) { xhr.setRequestHeader("Authorization","Bearer " + secret); }
+        xhr.onload = function () {
+            var data;
+            try { data = JSON.parse(xhr.responseText); } catch (e) { cb(0,null); return; }
+            cb(xhr.status,data);
+        };
+        xhr.onerror = xhr.ontimeout = function () { cb(0,null); };
+        xhr.send(body === null ? null : JSON.stringify(body));
+    }
+    function action(name) {
+        return "content:request:interaction:" + name + "@" + window.location.protocol + "//" + window.location.host + "/pair/plugin.html";
+    }
+    function page(title, text, buttons) {
+        var items = [{type:"default",layout:"1,0,10,3",headline:title,text:text}];
+        for (var i=0;i<buttons.length;i++) {
+            items.push({type:"button",layout:(1+i*5)+",4,5,1",title:buttons[i][0],action:action(buttons[i][1])});
+        }
+        return {type:"pages",headline:"Media Center",pages:[{items:items}]};
+    }
+    function error(cb) {
+        cb(page("Сервер недоступен","Проверьте подключение и повторите.",[["Повторить","init"]]));
+    }
+    function pending(data,cb) {
+        var minutes=Math.max(1,Math.ceil(data.expires_in/60));
+        cb(page("Код: "+data.code,"Передайте код администратору. Осталось около "+minutes+" мин. После подтверждения нажмите кнопку."+(persistent?"":" Хранилище телевизора недоступно; код может потребоваться снова."),[["Проверить подключение","init"],["Новый код","new"]]));
+    }
+    function begin(cb) {
+        request("/pair/begin",{},null,function(status,data) {
+            if(status!==200 || !data || !data.secret) { error(cb); return; }
+            save(data.secret); pending(data,cb);
+        });
+    }
+    function init(cb) {
+        var secret=load();
+        if(!secret) { begin(cb); return; }
+        request("/pair/status",{secret:secret},null,function(status,data) {
+            if(status!==200 || !data) { error(cb); return; }
+            if(data.state==="pending") { pending(data,cb); return; }
+            if(data.state==="expired") { save(""); begin(cb); return; }
+            if(data.state==="approved") {
+                request("/home.json",null,secret,function(s,home) {
+                    if(s===200 && home) { cb(home); }
+                    else if(s===401) { save(""); begin(cb); }
+                    else { error(cb); }
+                });
+                return;
+            }
+            error(cb);
+        });
+    }
+    function reset(cb) {
+        var secret=load();
+        if(!secret) { begin(cb); return; }
+        request("/pair/logout",{secret:secret},null,function(status) {
+            if(status!==200) { error(cb); return; }
+            save(""); begin(cb);
+        });
+    }
+    function Handler() {
+        this.handleRequest=function(id,data,cb) {
+            if(id==="new" || id==="logout") { reset(cb); }
+            else { init(cb); }
+        };
+    }
+    TVXPluginTools.onReady(function(){
+        TVXInteractionPlugin.setupHandler(new Handler());
+        TVXInteractionPlugin.init();
+    });
+}());
+</script></body></html>

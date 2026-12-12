@@ -1,4 +1,4 @@
-from flask import Flask, request, jsonify, g, has_request_context
+from flask import Flask, request, jsonify, g, has_request_context, send_from_directory
 from series_metadata import parse_series
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
@@ -83,6 +83,9 @@ def database():
                         db.execute("CREATE INDEX IF NOT EXISTS playback_expiry ON playback_tickets(expires)")
                         db.execute("CREATE TABLE IF NOT EXISTS watch_history (owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, playback_id TEXT NOT NULL, session_time REAL NOT NULL, updated REAL NOT NULL, state INTEGER NOT NULL, PRIMARY KEY(owner_id,catalog_key))")
                         db.execute("CREATE INDEX IF NOT EXISTS watch_history_owner ON watch_history(owner_id,updated DESC)")
+                        db.execute("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL, code TEXT UNIQUE, owner_id TEXT, created REAL NOT NULL, expires REAL NOT NULL, approved REAL)")
+                        db.execute("CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner_id)")
+                        db.execute("CREATE INDEX IF NOT EXISTS devices_expiry ON devices(expires)")
                         db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
                         db.commit()
                         schema_ready.add(path)
@@ -97,6 +100,7 @@ def cleanup_expired(force=False):
         with database() as db:
             count = db.execute("DELETE FROM movies WHERE expires <= ?", (time.time(),)).rowcount
             db.execute("DELETE FROM playback_tickets WHERE expires <= ?", (time.time(),))
+            db.execute("DELETE FROM devices WHERE expires <= ?", (time.time(),))
             db.execute("DELETE FROM watch_history WHERE updated <= ?", (time.time() - 180 * 86400,))
         last_cleanup[path] = now
         return count
@@ -153,6 +157,8 @@ def issue_user(name):
 
 def revoke_user(name):
     with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM devices WHERE owner_id IN (SELECT id FROM users WHERE name=?)",(name,))
         return bool(db.execute("UPDATE users SET enabled=0 WHERE name=?", (name,)).rowcount)
 
 @app.cli.command("issue-user")
@@ -188,15 +194,21 @@ def owned_movie(movie_id):
 def require_token():
     g.owner_id = "legacy"
     g.access_token = ""
-    if request.endpoint == "health_check":
+    if request.endpoint in ("health_check","pair_plugin","device_begin","device_status","device_logout"):
+        return
+    if request.endpoint == "msx_start" and not request.args.get("token") and not request.headers.get("Authorization"):
         return
     token = request.args.get("token", "")
+    if not token and request.headers.get("Authorization","").startswith("Bearer "):
+        token = request.headers["Authorization"][7:]
     if len(token) > 256:
         return jsonify({"error": "Unauthorized"}), 401
     is_admin = bool(API_TOKEN and hmac.compare_digest(token.encode(), API_TOKEN.encode()))
     if API_TOKEN and not is_admin:
         with database() as db:
             user = db.execute("SELECT id FROM users WHERE token_hash=? AND enabled=1", (token_hash(token),)).fetchone() if token else None
+            if token and not user:
+                user = db.execute("SELECT u.id FROM devices d JOIN users u ON u.id=d.owner_id WHERE d.secret_hash=? AND d.approved IS NOT NULL AND d.expires>? AND u.enabled=1", (token_hash(token),time.time())).fetchone()
         if not user:
             return jsonify({"error": "Unauthorized"}), 401
         g.owner_id = user[0]
@@ -499,9 +511,123 @@ def root():
         "endpoints": ["/input", "/search/<id>.json", "/video.json", "/health", "/msx-test.json", "/home.json", "/msx/start.json"]
     }), 200
 
+PAIR_TTL = 600
+DEVICE_TTL = 90 * 86400
+pair_window = deque()
+pair_lock = threading.Lock()
+
+def pair_action(name="init"):
+    return "content:request:interaction:" + name + "@" + BASE_URL + "/pair/plugin.html"
+
 @app.route("/msx/start.json")
 def msx_start():
-    return jsonify({"name":"Media Center","version":"2.0.0","parameter":"content:" + action_url("/home.json")})
+    parameter = "content:" + action_url("/home.json") if g.access_token or not API_TOKEN else pair_action()
+    return jsonify({"name":"Media Center","version":"2.1.0","parameter":parameter})
+
+@app.route("/pair/plugin.html")
+def pair_plugin():
+    return send_from_directory(app.root_path,"pair.html",mimetype="text/html")
+
+def pair_body():
+    data = request.get_json(silent=True)
+    return data if isinstance(data,dict) else {}
+
+def pair_secret():
+    secret = pair_body().get("secret")
+    return secret if isinstance(secret,str) and 40 <= len(secret) <= 100 else None
+
+@app.route("/pair/begin",methods=["POST"])
+def device_begin():
+    if not API_TOKEN or not request.is_json:
+        return jsonify({"error":"Unavailable"}),403
+    now = time.time()
+    with pair_lock:
+        stamp = time.monotonic()
+        while pair_window and pair_window[0] <= stamp-60:
+            pair_window.popleft()
+        if len(pair_window)>=30:
+            return jsonify({"error":"Try later"}),429,{"Retry-After":"60"}
+        pair_window.append(stamp)
+    secret = secrets.token_urlsafe(32)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM devices WHERE expires<=?",(now,))
+        if db.execute("SELECT COUNT(*) FROM devices WHERE approved IS NULL").fetchone()[0]>=100:
+            return jsonify({"error":"Try later"}),429
+        for _ in range(20):
+            code = f"{secrets.randbelow(1000000):06d}"
+            if not db.execute("SELECT 1 FROM devices WHERE code=?",(code,)).fetchone():
+                break
+        else:
+            return jsonify({"error":"Try later"}),503
+        db.execute("INSERT INTO devices(id,secret_hash,code,created,expires) VALUES(?,?,?,?,?)",(uuid.uuid4().hex,token_hash(secret),code,now,now+PAIR_TTL))
+    return jsonify({"state":"pending","secret":secret,"code":code,"expires_in":PAIR_TTL})
+
+@app.route("/pair/status",methods=["POST"])
+def device_status():
+    secret=pair_secret()
+    if not API_TOKEN or not secret:
+        return jsonify({"error":"Invalid request"}),400
+    now=time.time()
+    with database() as db:
+        row=db.execute("SELECT d.code,d.expires,d.approved,u.enabled FROM devices d LEFT JOIN users u ON u.id=d.owner_id WHERE d.secret_hash=? AND d.expires>?",(token_hash(secret),now)).fetchone()
+    if not row or (row[2] is not None and row[3]!=1):
+        return jsonify({"state":"expired"})
+    if row[2] is not None:
+        return jsonify({"state":"approved","expires_in":int(row[1]-now)})
+    return jsonify({"state":"pending","code":row[0],"expires_in":int(row[1]-now)})
+
+@app.route("/pair/logout",methods=["POST"])
+def device_logout():
+    secret=pair_secret()
+    if not API_TOKEN or not secret:
+        return jsonify({"error":"Invalid request"}),400
+    with database() as db:
+        db.execute("DELETE FROM devices WHERE secret_hash=?",(token_hash(secret),))
+    return jsonify({"state":"expired"})
+
+def approve_device(name,code):
+    if not API_TOKEN or not re.fullmatch(r"[0-9]{6}",code):
+        raise ValueError("Invalid pairing code")
+    now=time.time()
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        user=db.execute("SELECT id FROM users WHERE name=? AND enabled=1",(name,)).fetchone()
+        if not user:
+            raise ValueError("Active user not found")
+        if db.execute("SELECT COUNT(*) FROM devices WHERE owner_id=? AND approved IS NOT NULL AND expires>?",(user[0],now)).fetchone()[0]>=10:
+            raise ValueError("Device limit reached")
+        row=db.execute("SELECT id FROM devices WHERE code=? AND approved IS NULL AND expires>?",(code,now)).fetchone()
+        if not row:
+            raise ValueError("Code expired or already used")
+        db.execute("UPDATE devices SET owner_id=?,approved=?,expires=?,code=NULL WHERE id=?",(user[0],now,now+DEVICE_TTL,row[0]))
+    return row[0]
+
+@app.cli.command("approve-device")
+@click.argument("name")
+@click.argument("code")
+def approve_device_command(name,code):
+    try:
+        click.echo(approve_device(name,code))
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+@app.cli.command("list-devices")
+@click.argument("name")
+def list_devices_command(name):
+    with database() as db:
+        rows=db.execute("SELECT d.id,d.expires FROM devices d JOIN users u ON u.id=d.owner_id WHERE u.name=? AND d.approved IS NOT NULL AND d.expires>? ORDER BY d.approved DESC",(name,time.time())).fetchall()
+    for device_id,expiry in rows:
+        click.echo(device_id+" expires "+datetime.fromtimestamp(expiry).isoformat())
+
+@app.cli.command("revoke-device")
+@click.argument("device_id")
+def revoke_device_command(device_id):
+    with database() as db:
+        count=db.execute("DELETE FROM devices WHERE id=? AND approved IS NOT NULL",(device_id,)).rowcount
+    if not count:
+        raise click.ClickException("Device not found")
+    click.echo("Device revoked")
 
 def keyboard_action(language="ru"):
     # The MSX plugin replaces the literal {INPUT}; urlencode must not escape it.
@@ -545,8 +671,15 @@ def preferences():
         {"title":"История: до 200 записей / 180 дней"},
         {"title":"Позиция видео сохраняется на телевизоре"},
         {"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")},
-        {"title":"Открыть избранное","action":"panel:" + action_url("/favorites.json")}
+        {"title":"Открыть избранное","action":"panel:" + action_url("/favorites.json")},
+        {"title":"Отвязать телевизор","action":"panel:" + action_url("/pair/confirm.json")}
     ])
+
+@app.route("/pair/confirm.json")
+def pair_confirm():
+    if not API_TOKEN:
+        return jsonify({"error":"Unavailable"}),403
+    return series_panel("Отвязать телевизор?",[{"title":"Да, выйти","action":pair_action("logout")},{"title":"Отмена","action":"panel:" + action_url("/preferences.json")}])
 
 # --- Health check ---
 @app.route("/health")
@@ -847,7 +980,8 @@ def after_request(response):
         key = "http_" + str(response.status_code // 100) + "xx"
         if key in metrics:
             metrics[key] += 1
-    response.headers.add("Access-Control-Allow-Origin", os.environ.get("CORS_ORIGIN", "*"))
+    if request.endpoint not in ("pair_plugin","device_begin","device_status","device_logout"):
+        response.headers.add("Access-Control-Allow-Origin", os.environ.get("CORS_ORIGIN", "*"))
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers.add("Access-Control-Allow-Headers", "Content-Type")

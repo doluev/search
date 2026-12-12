@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as d:
     import server
     a,b = server.issue_user("a"),server.issue_user("b")
     client = server.app.test_client()
-    for path in ("/home.json","/msx/start.json","/continue.json","/preferences.json"):
+    for path in ("/home.json","/continue.json","/preferences.json"):
         assert client.get(path).status_code == 401
     start = client.get("/msx/start.json",query_string={"token":a}).json
     assert start["parameter"] == "content:https://media.example.org/home.json?token="+a
