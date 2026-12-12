@@ -1,0 +1,51 @@
+name: Docker VPS smoke test
+on:
+  push:
+    branches: [vps-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BASE_URL: http://127.0.0.1:5000
+      MSX_API_TOKEN: ci-test-only
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config --quiet
+      - run: docker compose up -d --build --wait --wait-timeout 120
+      - name: HTTP and non-root Chromium sandbox
+        run: |
+          curl --fail http://127.0.0.1:5000/health
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:5000/)" = 401
+          curl --fail 'http://127.0.0.1:5000/?token=ci-test-only'
+          docker compose exec -T msx python - <<'PY'
+          import os
+          from playwright.sync_api import sync_playwright
+          import server
+          assert os.getuid() != 0
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True, chromium_sandbox=True, args=['--disable-dev-shm-usage','--disable-gpu'])
+              page = browser.new_page()
+              page.set_content('<title>Docker sandbox OK</title>')
+              assert page.title() == 'Docker sandbox OK'
+              browser.close()
+          movie_id = server.cache_movie('https://example.org/test','8.7')
+          with open('/data/test-id','w') as f:
+              f.write(str(movie_id))
+          print('NON-ROOT CHROMIUM SANDBOX: PASS')
+          PY
+      - name: Persistent volume after container recreation
+        run: |
+          docker compose up -d --force-recreate --wait --wait-timeout 120
+          docker compose exec -T msx python - <<'PY'
+          import server
+          with open('/data/test-id') as f:
+              movie_id = int(f.read())
+          assert server.cache_get(movie_id)['search_rating'] == '8.7'
+          print('SQLITE PERSISTENCE: PASS')
+          PY
+      - if: always()
+        run: docker compose logs --tail=80; docker compose down -v
