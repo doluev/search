@@ -80,7 +80,7 @@ def main():
                 time.sleep(.1)
             assert entry["status"] == "completed", entry["status"]
             result = call("/video.json", id=job_id)
-            assert result.json["items"][0]["action"] == "video:" + local + "/master.m3u8"
+            assert result.json()["items"][0]["action"] == "video:" + local + "/master.m3u8"
         finally:
             stop.set()
             sampler.join()
