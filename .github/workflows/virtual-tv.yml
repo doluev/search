@@ -1,0 +1,26 @@
+name: MSX virtual TV
+on:
+  push:
+    branches: [vps-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  visual:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt pillow
+      - run: python -m playwright install --with-deps chromium
+      - name: Render real MSX client in full HD and 4K
+        run: PYTHONPATH=. python tests/virtual_tv.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: msx-tv-screenshots
+          path: tv-screenshots/
+          retention-days: 30
