@@ -147,3 +147,36 @@ jobs:
                   httpd.shutdown()
                   httpd.server_close()
           PY
+
+      - name: Gunicorn HTTP deployment smoke test
+        run: |
+          set -eu
+          export BASE_URL=http://127.0.0.1:8765
+          export MSX_API_TOKEN=ci-only
+          export CACHE_DB="$RUNNER_TEMP/gunicorn-smoke.sqlite3"
+          gunicorn server:app --workers 1 --threads 4 --worker-class gthread --timeout 90 --bind 127.0.0.1:8765 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          python - <<'PY'
+          import time, requests
+          base = 'http://127.0.0.1:8765'
+          for i in range(30):
+              try:
+                  r = requests.get(base + '/health', timeout=2)
+                  if r.status_code == 200:
+                      break
+              except requests.RequestException:
+                  pass
+              time.sleep(0.5)
+          else:
+              raise RuntimeError('Gunicorn did not become ready')
+          assert r.json()['status'] == 'ok'
+          assert requests.get(base + '/', timeout=3).status_code == 401
+          r = requests.get(base + '/', params={'token':'ci-only'}, timeout=3)
+          assert r.status_code == 200 and r.json()['status'] == 'running'
+          r = requests.get(base + '/input', params={'token':'ci-only','input':'Гамлет'}, timeout=20)
+          assert r.status_code == 200
+          items = [i for i in r.json()['items'] if i.get('action')]
+          assert items and all(i['action'].startswith('panel:' + base + '/') for i in items)
+          print('GUNICORN HTTP, AUTH, BASE_URL AND LIVE SEARCH: PASS')
+          PY
