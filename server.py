@@ -28,6 +28,7 @@ JOB_TTL = 180
 MAX_RESULTS = 100
 browser_slots = threading.BoundedSemaphore(int(os.environ.get("MAX_BROWSER_JOBS", "1")))
 job_lock = threading.Lock()
+schema_lock = threading.Lock()
 API_TOKEN = os.environ.get("MSX_API_TOKEN", "")
 BASE_URL = os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "http://127.0.0.1:5000"
 if not BASE_URL.startswith(("http://", "https://")):
@@ -38,22 +39,27 @@ BASE_URL = BASE_URL.rstrip("/")
 def database():
     with closing(sqlite3.connect(DB_PATH, timeout=5)) as db:
         with db:
-            db.execute("CREATE TABLE IF NOT EXISTS movies (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, expires REAL NOT NULL, status TEXT, data TEXT, updated REAL)")
+            with schema_lock:
+                db.execute("CREATE TABLE IF NOT EXISTS movies (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, expires REAL NOT NULL, status TEXT, data TEXT, updated REAL, search_rating TEXT)")
+                columns = {row[1] for row in db.execute("PRAGMA table_info(movies)")}
+                if "search_rating" not in columns:
+                    db.execute("ALTER TABLE movies ADD COLUMN search_rating TEXT")
+                db.commit()
             yield db
 
-def cache_movie(url):
+def cache_movie(url, search_rating=None):
     with database() as db:
-        return db.execute("INSERT INTO movies (url, expires) VALUES (?, ?)", (url, time.time() + SEARCH_TTL)).lastrowid
+        return db.execute("INSERT INTO movies (url, expires, search_rating) VALUES (?, ?, ?)", (url, time.time() + SEARCH_TTL, search_rating)).lastrowid
 
 def cache_get(movie_id):
     with database() as db:
-        row = db.execute("SELECT url, status, data, updated FROM movies WHERE id=? AND expires>?", (movie_id, time.time())).fetchone()
+        row = db.execute("SELECT url, status, data, updated, search_rating FROM movies WHERE id=? AND expires>?", (movie_id, time.time())).fetchone()
     if not row:
         return None
-    url, status, data, updated = row
+    url, status, data, updated, search_rating = row
     if updated is not None and time.time() - updated > (JOB_TTL if status == "parsing" else RESULT_TTL):
         status, data = None, None
-    return {"url": url, "status": status, "data": json.loads(data) if data else None}
+    return {"url": url, "status": status, "data": json.loads(data) if data else None, "search_rating": search_rating}
 
 def set_status(movie_id, status, data=None):
     with database() as db:
@@ -223,7 +229,7 @@ def input_handler():
             poster = urljoin(domain, poster_img["src"]) if poster_img and poster_img.has_attr("src") else "https://via.placeholder.com/160x240"
             year = year_el.get_text(strip=True) if year_el else ""
             quality = quality_el.get_text(strip=True) if quality_el else ""
-            rating = rating_el.get_text(strip=True) if rating_el else "0"
+            rating = rating_el.get_text(strip=True) if rating_el else ""
 
             try:
                 rating_val = float(rating.replace(",", "."))
@@ -235,7 +241,7 @@ def input_handler():
 
             if urlsplit(link).netloc != urlsplit(domain).netloc or urlsplit(link).scheme != "https":
                 continue
-            movie_id = cache_movie(link)
+            movie_id = cache_movie(link, rating or None)
 
             films.append({
                 "id": movie_id,
@@ -334,8 +340,9 @@ def search_film_details(item_id):
     poster = urljoin(link, poster["src"]) if poster and poster.has_attr("src") else "https://via.placeholder.com/160x240"
 
     # --- рейтинг ---
-    rating = soup.select_one(".rating")
-    rating = rating.get_text(strip=True) if rating else "0"
+    rating_element = soup.select_one(".rating")
+    detail_rating = rating_element.get_text(strip=True) if rating_element else ""
+    rating = entry.get("search_rating") or detail_rating or "нет данных"
 
     # --- описание ---
     description = soup.select_one('div.body[itemprop="description"]')
