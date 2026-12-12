@@ -79,6 +79,10 @@ def database():
                         db.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)")
                         db.execute("CREATE TABLE IF NOT EXISTS favorites (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, added REAL NOT NULL, UNIQUE(owner_id,catalog_key))")
                         db.execute("CREATE INDEX IF NOT EXISTS favorites_owner ON favorites(owner_id,added DESC)")
+                        db.execute("CREATE TABLE IF NOT EXISTS playback_tickets (id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, created REAL NOT NULL, expires REAL NOT NULL, state INTEGER NOT NULL DEFAULT 0)")
+                        db.execute("CREATE INDEX IF NOT EXISTS playback_expiry ON playback_tickets(expires)")
+                        db.execute("CREATE TABLE IF NOT EXISTS watch_history (owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, playback_id TEXT NOT NULL, session_time REAL NOT NULL, updated REAL NOT NULL, state INTEGER NOT NULL, PRIMARY KEY(owner_id,catalog_key))")
+                        db.execute("CREATE INDEX IF NOT EXISTS watch_history_owner ON watch_history(owner_id,updated DESC)")
                         db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
                         db.commit()
                         schema_ready.add(path)
@@ -92,6 +96,8 @@ def cleanup_expired(force=False):
             return 0
         with database() as db:
             count = db.execute("DELETE FROM movies WHERE expires <= ?", (time.time(),)).rowcount
+            db.execute("DELETE FROM playback_tickets WHERE expires <= ?", (time.time(),))
+            db.execute("DELETE FROM watch_history WHERE updated <= ?", (time.time() - 180 * 86400,))
         last_cleanup[path] = now
         return count
 
@@ -124,7 +130,8 @@ def detail_response(details, item_id):
     if API_TOKEN:
         details["pages"][0]["items"].extend([
             {"type":"button","layout":"8,0,4,1","title":"В избранное","action":"execute:" + action_url(f"/favorites/add/{item_id}")},
-            {"type":"button","layout":"8,1,4,1","title":"Моё избранное","action":"panel:" + action_url("/favorites.json")}
+            {"type":"button","layout":"8,1,4,1","title":"Моё избранное","action":"panel:" + action_url("/favorites.json")},
+            {"type":"button","layout":"8,2,4,1","title":"История просмотра","action":"panel:" + action_url("/history.json")}
         ])
     return jsonify(details)
 
@@ -198,7 +205,7 @@ def require_token():
     g.access_token = token
     if request.endpoint == "diagnostic_status" and not is_admin:
         return jsonify({"error": "Forbidden"}), 403
-    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove"):
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event"):
         now = time.monotonic()
         with rate_lock:
             for uid, window in list(request_windows.items()):
@@ -301,6 +308,82 @@ def favorite_remove(favorite_id):
     if not removed:
         return jsonify({"error":"Не найдено"}),404
     return msx_action("panel:" + action_url("/favorites.json"))
+
+def resume_key(owner, catalog_key):
+    return "msx-" + hashlib.sha256((owner + ":" + catalog_key).encode()).hexdigest()[:40]
+
+def playback_properties(entry):
+    key = hashlib.sha256(entry["url"].encode()).hexdigest()
+    props = {"resume:key": resume_key(g.owner_id, key)}
+    # Persist only minimal metadata. No stream URLs or access tokens.
+    details = entry.get("detail_data")
+    if not API_TOKEN or not details:
+        return props
+    card = details["pages"][0]["items"][0]
+    meta = {"title": details["headline"], "year": card.get("titleFooter",""), "image": card.get("image","")}
+    ticket = secrets.token_urlsafe(24)
+    now = time.time()
+    with database() as db:
+        db.execute("INSERT INTO playback_tickets(id,owner_id,catalog_key,metadata,created,expires) VALUES (?,?,?,?,?,?)", (ticket,g.owner_id,key,json.dumps(meta,ensure_ascii=False),now,now+86400))
+    for trigger in ("start","complete"):
+        props["trigger:"+trigger] = "execute:service:silent:" + action_url("/history/event",ticket=ticket,event=trigger)
+    return props
+
+@app.route("/history/event", methods=["POST"])
+def playback_event():
+    if not API_TOKEN:
+        return jsonify({"error":"Configure authentication first"}),403
+    ticket = request.args.get("ticket","")
+    event = request.args.get("event","")
+    if event not in ("start","complete") or len(ticket)>100:
+        return jsonify({"error":"Invalid event"}),400
+    state = 1 if event=="start" else 2
+    now = time.time()
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT catalog_key,metadata,created,state FROM playback_tickets WHERE id=? AND owner_id=? AND expires>?",(ticket,g.owner_id,now)).fetchone()
+        if not row:
+            return jsonify({"error":"Not found"}),404
+        key,meta,created,old_state = row
+        if state > old_state:
+            db.execute("UPDATE playback_tickets SET state=? WHERE id=?",(state,ticket))
+            db.execute("""INSERT INTO watch_history(owner_id,catalog_key,metadata,playback_id,session_time,updated,state) VALUES (?,?,?,?,?,?,?)
+                ON CONFLICT(owner_id,catalog_key) DO UPDATE SET metadata=excluded.metadata,playback_id=excluded.playback_id,session_time=excluded.session_time,updated=excluded.updated,state=excluded.state
+                WHERE excluded.session_time > watch_history.session_time OR (excluded.playback_id=watch_history.playback_id AND excluded.state>watch_history.state)""",(g.owner_id,key,meta,ticket,created,now,state))
+            db.execute("DELETE FROM watch_history WHERE owner_id=? AND catalog_key IN (SELECT catalog_key FROM watch_history WHERE owner_id=? ORDER BY updated DESC,catalog_key LIMIT -1 OFFSET 200)",(g.owner_id,g.owner_id))
+    return msx_action("none")
+
+@app.route("/history.json")
+def history_list():
+    if not API_TOKEN:
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        rows = db.execute("SELECT metadata,state FROM watch_history WHERE owner_id=? AND updated>? ORDER BY updated DESC LIMIT 200",(g.owner_id,time.time()-180*86400)).fetchall()
+    items = []
+    for raw,state in rows:
+        meta = json.loads(raw)
+        items.append({"title":meta["title"],"image":meta["image"],"titleFooter":"Завершено" if state==2 else "Начато","action":"panel:" + action_url("/input",input=meta["title"])})
+    if not items:
+        items.append({"title":"История пока пуста"})
+    else:
+        items.append({"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")})
+    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass"},"items":items})
+
+@app.route("/history/confirm.json")
+def history_confirm():
+    if not API_TOKEN:
+        return jsonify({"error":"Configure authentication first"}),403
+    return series_panel("Удалить всю историю?",[{"title":"Да, очистить","action":"execute:" + action_url("/history/clear")},{"title":"Отмена","action":"panel:" + action_url("/history.json")}])
+
+@app.route("/history/clear",methods=["POST"])
+def history_clear():
+    if not API_TOKEN:
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("DELETE FROM watch_history WHERE owner_id=?",(g.owner_id,))
+        db.execute("DELETE FROM playback_tickets WHERE owner_id=?",(g.owner_id,))
+    return msx_action("panel:" + action_url("/history.json"))
 
 def get_domain():
     # Previous date-based domain (disabled):
@@ -672,12 +755,14 @@ def video_handler():
             return jsonify({"error": "Видео не найдено"}), 404
 
         # Формируем ответ
+        props = playback_properties(parse_status)
         items = []
         for i, video_url in enumerate(data["links"], 1):
             items.append({
                 "title": f"Качество {i}",
                 "playerLabel": f"{data['title']} - Качество {i}",
-                "action": f"video:{video_url}"
+                "action": f"video:{video_url}",
+                "properties": props
             })
 
         response = {
