@@ -3,11 +3,14 @@ on:
   push:
     branches: [vps-v2]
   workflow_dispatch:
+concurrency:
+  group: native-smoke-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
   smoke:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
