@@ -51,3 +51,7 @@ After deployment, the authenticated content endpoint `/msx-test.json?token=YOUR_
 ## Series navigation (metadata only)
 
 The series parser reads explicitly published Schema.org TVSeries metadata. Where seasons and episodes are provided with numeric identifiers, the series card links to authenticated season/episode lists. Missing entries are never fabricated. Episode lists are informational; playback integration for a licensed episode source is not implemented. Ordinary movie navigation is unchanged, except background preparation starts after successful metadata retrieval for uncached cards. The CI probe reports whether structured series metadata is present in selected catalog results.
+
+## Favorites
+
+Authenticated users can add a catalog card to their personal favorites using MSX server actions (HTTP POST, wrapped response), browse /favorites.json, view stored metadata and remove their own entries. Favorites are not part of the one-hour search cache and survive database/container restart. Duplicate catalog entries are merged by a hash of the source URL. Limit: 500 per account. No playback URLs or API tokens are saved in favorites. The saved card offers a new metadata search by title. No account-wide view is available to other users. Physical MSX client rendering remains to be tested.

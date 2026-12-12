@@ -28,6 +28,8 @@ jobs:
         run: PYTHONPATH=. python tests/series_navigation.py
       - name: Published series metadata probe
         run: PYTHONPATH=. python tests/series_probe.py
+      - name: Personal favorites and access control
+        run: PYTHONPATH=. python tests/favorites.py
       - name: Syntax, health, cache and search
         run: |
           python -m py_compile server.py

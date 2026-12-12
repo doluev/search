@@ -77,6 +77,8 @@ def database():
                             if name not in columns:
                                 db.execute("ALTER TABLE movies ADD COLUMN " + name + " " + declaration)
                         db.execute("CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 1)")
+                        db.execute("CREATE TABLE IF NOT EXISTS favorites (id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL, catalog_key TEXT NOT NULL, metadata TEXT NOT NULL, added REAL NOT NULL, UNIQUE(owner_id,catalog_key))")
+                        db.execute("CREATE INDEX IF NOT EXISTS favorites_owner ON favorites(owner_id,added DESC)")
                         db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
                         db.commit()
                         schema_ready.add(path)
@@ -119,6 +121,11 @@ def detail_response(details, item_id):
         card["action"] = "panel:" + action_url(f"/series/{item_id}.json")
     else:
         card["action"] = "panel:" + action_url("/video.json", id=item_id)
+    if API_TOKEN:
+        details["pages"][0]["items"].extend([
+            {"type":"button","layout":"8,0,4,1","title":"В избранное","action":"execute:" + action_url(f"/favorites/add/{item_id}")},
+            {"type":"button","layout":"8,1,4,1","title":"Моё избранное","action":"panel:" + action_url("/favorites.json")}
+        ])
     return jsonify(details)
 
 def set_status(movie_id, status, data=None):
@@ -191,7 +198,7 @@ def require_token():
     g.access_token = token
     if request.endpoint == "diagnostic_status" and not is_admin:
         return jsonify({"error": "Forbidden"}), 403
-    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes"):
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove"):
         now = time.monotonic()
         with rate_lock:
             for uid, window in list(request_windows.items()):
@@ -231,6 +238,69 @@ def msx_test_panel():
                     "pages": [{"items": [{"type": "default", "layout": "0,0,6,2",
                                            "headline": "JSON получен",
                                            "text": "Вернитесь назад с помощью пульта."}]}]})
+
+def msx_action(action):
+    return jsonify({"response":{"status":200,"text":"OK","data":{"action":action}}})
+
+def library_enabled():
+    return bool(API_TOKEN)
+
+@app.route("/favorites/add/<int:item_id>", methods=["POST"])
+def favorite_add(item_id):
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    entry = owned_movie(item_id)
+    if not entry or not entry["detail_data"]:
+        return jsonify({"error":"Карточка не найдена"}),404
+    details = entry["detail_data"]
+    card = details["pages"][0]["items"][0]
+    snapshot = {"title":details["headline"],"subtitle":details["pages"][0].get("headline",""),"text":card.get("text",""),"rating":card.get("title",""),"year":card.get("titleFooter",""),"genres":card.get("titleHeader",""),"image":card.get("image","")}
+    key = hashlib.sha256(entry["url"].encode()).hexdigest()
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        count = db.execute("SELECT COUNT(*) FROM favorites WHERE owner_id=?", (g.owner_id,)).fetchone()[0]
+        exists = db.execute("SELECT id FROM favorites WHERE owner_id=? AND catalog_key=?", (g.owner_id,key)).fetchone()
+        if count >= 500 and not exists:
+            return msx_action("warn:Достигнут лимит избранного (500)")
+        db.execute("INSERT INTO favorites(owner_id,catalog_key,metadata,added) VALUES (?,?,?,?) ON CONFLICT(owner_id,catalog_key) DO UPDATE SET metadata=excluded.metadata", (g.owner_id,key,json.dumps(snapshot,ensure_ascii=False),time.time()))
+    return msx_action("success:Добавлено в избранное")
+
+@app.route("/favorites.json")
+def favorites_list():
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        rows = db.execute("SELECT id,metadata FROM favorites WHERE owner_id=? ORDER BY added DESC,id DESC", (g.owner_id,)).fetchall()
+    items = []
+    for fid, raw in rows:
+        meta = json.loads(raw)
+        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"panel:" + action_url(f"/favorites/{fid}.json")})
+    return jsonify({"type":"list","headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,4","color":"msx-glass"},"items":items or [{"title":"Избранное пока пусто"}]})
+
+@app.route("/favorites/<int:favorite_id>.json")
+def favorite_detail(favorite_id):
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        row = db.execute("SELECT metadata FROM favorites WHERE id=? AND owner_id=?", (favorite_id,g.owner_id)).fetchone()
+    if not row:
+        return jsonify({"error":"Не найдено"}),404
+    m = json.loads(row[0])
+    return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":m["subtitle"],"items":[
+        {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleHeader":m["genres"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
+        {"type":"button","layout":"8,0,4,1","title":"Удалить из избранного","action":"execute:" + action_url(f"/favorites/remove/{favorite_id}")},
+        {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"panel:" + action_url("/input",input=m["title"])}
+    ]}]})
+
+@app.route("/favorites/remove/<int:favorite_id>", methods=["POST"])
+def favorite_remove(favorite_id):
+    if not library_enabled():
+        return jsonify({"error":"Configure authentication first"}),403
+    with database() as db:
+        removed = db.execute("DELETE FROM favorites WHERE id=? AND owner_id=?", (favorite_id,g.owner_id)).rowcount
+    if not removed:
+        return jsonify({"error":"Не найдено"}),404
+    return msx_action("panel:" + action_url("/favorites.json"))
 
 def get_domain():
     # Previous date-based domain (disabled):
