@@ -20,5 +20,25 @@ services:
       - seccomp=./seccomp_profile.json
     mem_limit: 2g
     pids_limit: 256
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    command: ["python", "bot.py"]
+    depends_on:
+      msx:
+        condition: service_healthy
+    environment:
+      MSX_API_TOKEN: "${MSX_API_TOKEN:?Set MSX_API_TOKEN in .env}"
+      CACHE_DB: /data/cache.sqlite3
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_ADMIN_IDS: "${TELEGRAM_ADMIN_IDS:-}"
+      MSX_HEALTH_URL: http://msx:5000/health
+    volumes:
+      - msx-data:/data
+    healthcheck:
+      disable: true
+    mem_limit: 128m
+    pids_limit: 64
 volumes:
   msx-data:

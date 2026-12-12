@@ -40,6 +40,19 @@ jobs:
               f.write(str(movie_id))
           print('NON-ROOT CHROMIUM SANDBOX: PASS')
           PY
+      - name: Telegram container and shared database
+        run: |
+          docker compose exec -T bot python - <<'PY'
+          import bot, server
+          assert bot.create_user('compose-guest')
+          print('BOT SHARED DATABASE WRITE: PASS')
+          PY
+          docker compose exec -T msx python - <<'PY'
+          import server
+          with server.database() as db:
+              assert db.execute("SELECT enabled FROM users WHERE name='compose-guest'").fetchone()==(1,)
+          print('MSX SEES BOT ACCOUNT: PASS')
+          PY
       - name: Persistent volume after container recreation
         run: |
           docker compose up -d --force-recreate --wait --wait-timeout 120
