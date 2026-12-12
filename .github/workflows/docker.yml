@@ -3,6 +3,9 @@ on:
   push:
     branches: [vps-v2]
   workflow_dispatch:
+concurrency:
+  group: docker-smoke-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
@@ -47,5 +50,9 @@ jobs:
           assert server.cache_get(movie_id)['search_rating'] == '8.7'
           print('SQLITE PERSISTENCE: PASS')
           PY
+      - name: Local concurrent HTTP and resource benchmark
+        run: |
+          docker update --cpus 2 "$(docker compose ps -q msx)"
+          docker compose exec -T msx python - < tests/benchmark.py
       - if: always()
         run: docker compose logs --tail=80; docker compose down -v
