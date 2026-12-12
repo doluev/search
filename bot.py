@@ -6,6 +6,7 @@ import sqlite3
 import time
 import uuid
 import logging
+from pathlib import Path
 from datetime import datetime, timezone
 import requests
 import server
@@ -19,6 +20,9 @@ HELP = """Media Center — управление
 /unpair ID — отключить устройство
 /block ИМЯ — отключить аккаунт и все устройства
 /unblock ИМЯ — вернуть доступ (нужна новая привязка)
+/source — текущий адрес каталога
+/setsource ДОМЕН — изменить адрес каталога
+/sourceback — вернуть предыдущий адрес
 /status — состояние MSX и базы
 /help — команды"""
 
@@ -80,6 +84,12 @@ def command(text):
         return "Аккаунт и все устройства отключены." if server.revoke_user(valid_name(arg)) else "Пользователь не найден."
     if cmd=="/unblock":
         return "Аккаунт восстановлен. Требуется новая привязка телевизора." if enable_user(arg) else "Пользователь не найден или уже активен."
+    if cmd=="/source":
+        return "Текущий адрес каталога: " + server.get_domain()
+    if cmd=="/setsource":
+        return "Адрес сохранён: " + server.set_catalog_url(arg) + "\nНовые поиски используют этот адрес. DNS проверен; работу каталога проверьте поиском."
+    if cmd=="/sourceback":
+        return "Предыдущий адрес восстановлен: " + server.rollback_catalog_url()
     if cmd=="/status":
         try:
             healthy=requests.get(os.environ.get("MSX_HEALTH_URL","http://msx:5000/health"),timeout=5).status_code==200
@@ -89,7 +99,7 @@ def command(text):
             users=db.execute("SELECT COUNT(*) FROM users WHERE enabled=1").fetchone()[0]
             devices=db.execute("SELECT COUNT(*) FROM devices WHERE approved IS NOT NULL AND expires>?",(time.time(),)).fetchone()[0]
             pending=db.execute("SELECT COUNT(*) FROM devices WHERE approved IS NULL AND expires>?",(time.time(),)).fetchone()[0]
-        return f"MSX: {'работает' if healthy else 'недоступен'}\nАктивных пользователей: {users}\nУстройств: {devices}\nОжидают привязки: {pending}"
+        return f"MSX: {'работает' if healthy else 'недоступен'}\nАктивных пользователей: {users}\nУстройств: {devices}\nОжидают привязки: {pending}\nКаталог: {server.get_domain()}"
     return HELP
 
 def handle_update(update, admins):
@@ -128,20 +138,28 @@ class Telegram:
         for i in range(0,len(text),3500):
             self.call("sendMessage",{"chat_id":chat,"text":text[i:i+3500]})
 
+HEARTBEAT = Path("/tmp/msx-bot-heartbeat")
+
+def heartbeat():
+    HEARTBEAT.touch()
+
 def main():
+    heartbeat()
     token=os.environ.get("TELEGRAM_BOT_TOKEN","").strip()
     admins=admin_ids(os.environ.get("TELEGRAM_ADMIN_IDS",""))
     if not token or not admins:
         log.warning("Telegram bot disabled: configure token and numeric admin IDs")
         # Keep the optional service idle so the same Compose command works.
         while True:
-            time.sleep(3600)
+            heartbeat()
+            time.sleep(30)
     if not server.API_TOKEN:
         raise SystemExit("MSX authentication must be configured")
     api=Telegram(token)
     offset=None
     delay=1
     while True:
+        heartbeat()
         try:
             payload={"timeout":25,"allowed_updates":["message"]}
             if offset is not None:

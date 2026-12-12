@@ -38,6 +38,8 @@ jobs:
         run: PYTHONPATH=. python tests/pairing.py
       - name: Telegram admin commands and mocked Bot API
         run: PYTHONPATH=. python tests/telegram_bot.py
+      - name: Catalog settings and live reload
+        run: PYTHONPATH=. python tests/catalog_settings.py
       - name: Syntax, health, cache and search
         run: |
           python -m py_compile server.py

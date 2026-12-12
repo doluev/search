@@ -37,7 +37,11 @@ services:
     volumes:
       - msx-data:/data
     healthcheck:
-      disable: true
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.path.getmtime('/tmp/msx-bot-heartbeat') < 120"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
     mem_limit: 128m
     pids_limit: 64
 volumes:

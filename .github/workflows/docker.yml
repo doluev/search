@@ -44,14 +44,18 @@ jobs:
         run: |
           docker compose exec -T bot python - <<'PY'
           import bot, server
+          from unittest.mock import patch
           assert bot.create_user('compose-guest')
+          with patch('server.check_catalog_dns'):
+              assert server.set_catalog_url('https://example.org') == 'https://example.org'
           print('BOT SHARED DATABASE WRITE: PASS')
           PY
           docker compose exec -T msx python - <<'PY'
           import server
           with server.database() as db:
               assert db.execute("SELECT enabled FROM users WHERE name='compose-guest'").fetchone()==(1,)
-          print('MSX SEES BOT ACCOUNT: PASS')
+          assert server.get_domain() == "https://example.org"
+          print('MSX SEES BOT ACCOUNT AND CATALOG SETTING: PASS')
           PY
       - name: Persistent volume after container recreation
         run: |
@@ -61,7 +65,8 @@ jobs:
           with open('/data/test-id') as f:
               movie_id = int(f.read())
           assert server.cache_get(movie_id)['search_rating'] == '8.7'
-          print('SQLITE PERSISTENCE: PASS')
+          assert server.get_domain() == 'https://example.org'
+          print('SQLITE AND CATALOG SETTING PERSISTENCE: PASS')
           PY
       - name: Local concurrent HTTP and resource benchmark
         run: |

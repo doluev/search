@@ -3,6 +3,8 @@ from series_metadata import parse_series
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 import hashlib
+import ipaddress
+import socket
 import secrets
 import uuid
 import click
@@ -86,6 +88,7 @@ def database():
                         db.execute("CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, secret_hash TEXT UNIQUE NOT NULL, code TEXT UNIQUE, owner_id TEXT, created REAL NOT NULL, expires REAL NOT NULL, approved REAL)")
                         db.execute("CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner_id)")
                         db.execute("CREATE INDEX IF NOT EXISTS devices_expiry ON devices(expires)")
+                        db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
                         db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
                         db.commit()
                         schema_ready.add(path)
@@ -397,12 +400,67 @@ def history_clear():
         db.execute("DELETE FROM playback_tickets WHERE owner_id=?",(g.owner_id,))
     return msx_action("panel:" + action_url("/history.json"))
 
+DEFAULT_CATALOG_URL = "https://www.kinovod.xyz"
+
+def normalize_catalog_url(raw):
+    raw = raw.strip()
+    if not raw or len(raw)>253 or any(c.isspace() or ord(c)<32 for c in raw):
+        raise ValueError("Укажите домен HTTPS без пути и параметров.")
+    if "://" not in raw:
+        raw = "https://" + raw
+    try:
+        p = urlsplit(raw)
+        host = (p.hostname or "").encode("idna").decode("ascii").lower()
+        if p.scheme != "https" or p.username is not None or p.password is not None or p.port is not None or p.path not in ("","/") or p.query or p.fragment or "?" in raw or "#" in raw:
+            raise ValueError
+        labels = host.split(".")
+        if len(labels)<2 or len(host)>253 or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?",x) for x in labels) or not re.fullmatch(r"[a-z][a-z0-9-]{1,62}",labels[-1]):
+            raise ValueError
+        if host.endswith((".local",".localhost",".internal",".lan",".home",".test",".invalid",".onion")):
+            raise ValueError
+    except (ValueError,UnicodeError):
+        raise ValueError("Допустим только публичный HTTPS-домен без порта, пути и параметров.") from None
+    return "https://" + host
+
+def check_catalog_dns(url):
+    host = urlsplit(url).hostname
+    try:
+        results = socket.getaddrinfo(host,443,type=socket.SOCK_STREAM)
+        ips = {ipaddress.ip_address(row[4][0].split("%")[0]) for row in results}
+    except (OSError,ValueError):
+        raise ValueError("Домен не разрешается в DNS. Адрес не изменён.") from None
+    if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
+        raise ValueError("Домен указывает на непубличный IP. Адрес не изменён.")
+
 def get_domain():
-    # Previous date-based domain (disabled):
-    # today = datetime.today()
-    # date_str = today.strftime("%d%m%y")
-    # return f"https://kinovod{date_str}.pro"
-    return "https://www.kinovod.xyz"
+    with database() as db:
+        row = db.execute("SELECT value FROM settings WHERE key='catalog_url'").fetchone()
+    return row[0] if row else DEFAULT_CATALOG_URL
+
+def set_catalog_url(raw):
+    url = normalize_catalog_url(raw)
+    check_catalog_dns(url)
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT value FROM settings WHERE key='catalog_url'").fetchone()
+        old = row[0] if row else DEFAULT_CATALOG_URL
+        if old != url:
+            db.execute("INSERT INTO settings(key,value) VALUES('catalog_previous',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(old,))
+            db.execute("INSERT INTO settings(key,value) VALUES('catalog_url',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(url,))
+    return url
+
+def rollback_catalog_url():
+    with database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT value FROM settings WHERE key='catalog_previous'").fetchone()
+        if not row:
+            raise ValueError("Предыдущий адрес не сохранён.")
+        previous = row[0]
+        current = db.execute("SELECT value FROM settings WHERE key='catalog_url'").fetchone()
+        check_catalog_dns(previous)
+        db.execute("INSERT INTO settings(key,value) VALUES('catalog_url',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(previous,))
+        db.execute("UPDATE settings SET value=? WHERE key='catalog_previous'",(current[0] if current else DEFAULT_CATALOG_URL,))
+    return previous
 
 def clean_title(title):
     if not title:
