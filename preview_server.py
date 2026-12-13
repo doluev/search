@@ -6,7 +6,7 @@ import time
 import threading
 import secrets
 from collections import OrderedDict
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlencode
 import requests
 from bs4 import BeautifulSoup
 from pathlib import Path
@@ -33,7 +33,7 @@ def headers(response):
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", mode="tv-preview", catalog="live-metadata")
+    return jsonify(status="ok", mode="tv-preview", catalog="live-metadata", ui="8-12-filters")
 
 @app.get("/")
 @app.get("/msx/start.json")
@@ -47,6 +47,8 @@ def preview(name):
     if name.endswith(".svg"):
         return send_from_directory(ROOT, name, mimetype="image/svg+xml")
     data = read_json(name)
+    if name == "library.json":
+        return render_results("Демонстрационный каталог", demo_rows(), {"demo":"1"})
     if name == "home.json":
         for i, lang in enumerate(("ru", "en")):
             data["pages"][0]["items"][i]["action"] = ("content:request:interaction:" + BASE + "/input?input={INPUT}|default|" + lang + "|Поиск фильма||||Введите название@https://msx.benzac.de/interaction/input.html")
@@ -57,12 +59,10 @@ def search():
     q = (request.values.get("input") or "").strip()[:200]
     if request.args.get("demo")!="1" and q:
         return live_search(q)
-    data = read_json("library.json")
-    data["headline"] = ("Поиск: " + q) if q else "Демонстрационный каталог"
+    rows=demo_rows()
     if q:
-        matches = [i for i in data["items"] if q.casefold().replace("ё","е") in i["title"].casefold().replace("ё","е")]
-        data["items"] = matches or [{"title":"Нет совпадений в демо","titleFooter":"Попробуйте Орбита или Маяк","action":"content:"+BASE+"/preview/library.json"}]
-    return jsonify(data)
+        rows=[i for i in rows if q.casefold().replace("ё","е") in i["title"].casefold().replace("ё","е")]
+    return render_results(q or "Демонстрационный каталог",rows,{"input":q,"demo":"1"})
 
 # Public metadata only; no player page scripts, stream URLs, cookies, or browser.
 SOURCE="https://www.kinovod.xyz"
@@ -109,7 +109,7 @@ def live_search(q):
     with _LOCK:
         hit=_QUERIES.get(key)
         if hit and now-hit[0]<300:
-            return jsonify(hit[1])
+            return render_results(q,hit[1],{"input":q})
     try:
         soup=fetch_html(SOURCE+"/search",{"query":q})
         rows=[]
@@ -126,20 +126,20 @@ def live_search(q):
             year=text_value(item.select_one(".year"))
             rating=text_value(item.select_one(".rating"))
             quality=text_value(item.select_one(".quality, .q"))
+            country=text_value(item.select_one(".country, [itemprop=countryOfOrigin]"))
             poster=image_url(item.select_one(".poster img"),SOURCE)
             ident=secrets.token_urlsafe(12)
             with _LOCK:
                 _CACHE[ident]=(now,link,title,year,rating,poster)
                 while len(_CACHE)>600:
                     _CACHE.popitem(last=False)
-            rows.append({"title":safe_text(title),"titleFooter":safe_text(", ".join(x for x in (year,quality,rating) if x)),"image":poster,"selection":{"headline":safe_text(title)},"action":"content:"+BASE+"/catalog/"+ident+".json"})
+            rows.append({"_year":year,"_rating":rating,"_country":country,"title":safe_text(title),"titleFooter":safe_text(", ".join(x for x in (year,quality,rating) if x)),"image":poster,"selection":{"headline":safe_text(title)},"action":"content:"+BASE+"/catalog/"+ident+".json"})
         rows.sort(key=lambda i: (i["title"].casefold()==key,i["title"].casefold().startswith(key)),reverse=True)
-        data={"type":"pages","headline":safe_text(q)+" • "+str(len(rows)),"background":BASE+"/preview/art-0-wide.svg","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"round":True},"items":rows or [{"title":"Ничего не найдено","action":"content:"+BASE+"/preview/home.json"}]}
         with _LOCK:
-            _QUERIES[key]=(now,data)
+            _QUERIES[key]=(now,rows)
             while len(_QUERIES)>80:
                 _QUERIES.popitem(last=False)
-        return jsonify(data)
+        return render_results(q,rows,{"input":q})
     except (requests.RequestException,ValueError):
         return message("Каталог временно недоступен","Повторите поиск позже. Демонстрационные ролики доступны в Настройках.")
 
@@ -176,3 +176,69 @@ def live_detail(ident):
         return jsonify(data)
     except (requests.RequestException,ValueError):
         return message("Карточка недоступна","Попробуйте открыть её повторно.")
+
+def demo_rows():
+    data=read_json("library.json")["items"]
+    years=[2026,2024,2021,2018,2013,2005]
+    ratings=[8.5,7.2,9.0,6.8,8.1,7.7]
+    countries=["Россия","США","Франция","Россия","Япония","Великобритания"]
+    rows=[]
+    for n,item in enumerate(data):
+        for j in range(2):
+            row=dict(item)
+            row.update(_year=str(years[n]-j*3),_rating=str(ratings[n]-j*.3),_country=countries[(n+j)%6])
+            if j:
+                row["title"] += " — часть 2"
+                row["selection"]={"headline":row["title"],"background":BASE+"/preview/art-"+str(n)+"-wide.svg"}
+            row["titleFooter"]=f'{row["_year"]} • {float(row["_rating"]):.1f}'
+            rows.append(row)
+    return rows
+
+def number(value):
+    m=re.search(r"\d+(?:[.,]\d+)?",str(value))
+    return float(m.group().replace(",",".")) if m else 0
+
+def year_number(value):
+    m=re.search(r"(?:19|20)\d{2}",str(value))
+    return int(m.group()) if m else 0
+
+def render_results(q, rows, base):
+    year=request.args.get("year","")[:12]
+    rating=request.args.get("rating","")[:8]
+    country=request.args.get("country","")[:80]
+    density=request.args.get("density","12")
+    if density not in ("8","12"): density="12"
+    sort=request.args.get("sort","relevance")
+    if sort not in ("relevance","year","rating"): sort="relevance"
+    state=dict(base,year=year,rating=rating,country=country,density=density,sort=sort)
+    def action(**change):
+        return "content:"+BASE+"/input?"+urlencode(dict(state,**change))
+    def countries(row):
+        return [x.strip() for x in re.split(r"[,;/]",row.get("_country","")) if x.strip()]
+    options=sorted({x for row in rows for x in countries(row)},key=str.casefold)
+    # Country may be missing in source search results. Never invent it.
+    def year_ok(row):
+        y=year_number(row.get("_year",""))
+        if not year: return True
+        if year=="old": return 0<y<2000
+        if year in ("2000","2010","2020"): return int(year)<=y<int(year)+10
+        return y==year_number(year)
+    selected=[r for r in rows if year_ok(r) and (not rating or number(r.get("_rating",""))>=number(rating)) and (not country or country.casefold() in [x.casefold() for x in countries(r)])]
+    if sort!="relevance":
+        selected=sorted(selected,key=lambda r:year_number(r.get("_year","")) if sort=="year" else number(r.get("_rating","")),reverse=True)
+    visible=[{k:v for k,v in r.items() if not k.startswith("_")} for r in selected]
+    # Explicit native options panel; also provide an accessible header page.
+    def button(title,**change):
+        return {"title":title,"action":action(**change)}
+    opts=[button("Сбросить фильтры",year="",rating="",country="",sort="relevance"),
+          button("8 карточек"+(" ✓" if density=="8" else ""),density="8"),
+          button("12 карточек"+(" ✓" if density=="12" else ""),density="12"),
+          button("По релевантности",sort="relevance"),button("По году ↓",sort="year"),button("По рейтингу ↓",sort="rating")]
+    opts += [button("Год: "+label+(" ✓" if year==value else ""),year=value) for value,label in [("","любой"),("2020","2020–2029"),("2010","2010–2019"),("2000","2000–2009"),("old","до 2000")]]
+    opts += [button("Рейтинг: "+label+(" ✓" if rating==value else ""),rating=value) for value,label in [("","любой"),("6","6+"),("7","7+"),("8","8+"),("9","9+")]]
+    opts += [button("Страна: любая"+(" ✓" if not country else ""),country="")]
+    opts += [button("Страна: "+safe_text(x)+(" ✓" if x==country else ""),country=x) for x in options[:30]]
+    if not options:
+        opts.append({"title":"Страны не указаны в результатах источника"})
+    summary=" • ".join(x for x in [safe_text(q),str(len(selected)),year,("★ "+rating+"+") if rating else "",safe_text(country)] if x)
+    return jsonify({"type":"pages","headline":summary,"background":BASE+"/preview/art-0-wide.svg","template":{"type":"separate","layout":"0,0,"+("3,3" if density=="8" else "2,3"),"color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":visible or [{"title":"Нет совпадений","action":action(year="",rating="",country="")}],"options":{"type":"list","caption":"Фильтры / Menu","headline":"Фильтры и вид","template":{"type":"button","layout":"0,0,8,1","color":"msx-glass"},"items":opts}})
