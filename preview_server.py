@@ -17,8 +17,8 @@ app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
-VERSION = "2.2.0"
-BUILD = "V9"
+VERSION = "2.2.1"
+BUILD = "V9.1"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -230,11 +230,9 @@ def render_results(q, rows, base):
     year=request.args.get("year","")[:12]
     rating=request.args.get("rating","")[:8]
     country=request.args.get("country","")[:80]
-    density=request.args.get("density","8")
-    if density not in ("8","12"): density="12"
     sort=request.args.get("sort","relevance")
     if sort not in ("relevance","year","rating"): sort="relevance"
-    state=dict(base,year=year,rating=rating,country=country,density=density,sort=sort)
+    state=dict(base,year=year,rating=rating,country=country,sort=sort)
     def action(**change):
         return "content:"+BASE+"/input?"+urlencode(dict(state,**change))
     def countries(row):
@@ -255,8 +253,6 @@ def render_results(q, rows, base):
     def button(title,**change):
         return {"title":title,"action":action(**change)}
     opts=[button("Сбросить фильтры",year="",rating="",country="",sort="relevance"),
-          button("8 карточек"+(" ✓" if density=="8" else ""),density="8"),
-          button("12 карточек"+(" ✓" if density=="12" else ""),density="12"),
           button("По релевантности",sort="relevance"),button("По году ↓",sort="year"),button("По рейтингу ↓",sort="rating")]
     opts += [button("Год: "+label+(" ✓" if year==value else ""),year=value) for value,label in [("","любой"),("2020","2020–2029"),("2010","2010–2019"),("2000","2000–2009"),("old","до 2000")]]
     opts += [button("Рейтинг: "+label+(" ✓" if rating==value else ""),rating=value) for value,label in [("","любой"),("6","6+"),("7","7+"),("8","8+"),("9","9+")]]
@@ -271,26 +267,19 @@ def render_results(q, rows, base):
         shown=opts
         if section in groups:
             shown=[o for o in opts if o["title"].startswith(groups[section]) or o["title"].startswith("Страны не")]
-        elif section=="density":
-            shown=[o for o in opts if o["title"].startswith(("8 карточек","12 карточек"))]
         elif section=="sort":
             shown=[o for o in opts if o["title"].startswith("По ")]
         shown=[{"title":"← К результатам","action":action()}]+shown
         return jsonify({"type":"list","headline":"Фильтры • "+BUILD,"background":BASE+"/preview/art-0-wide.svg","template":{"type":"button","layout":"0,0,6,1","color":"msx-glass","round":2},"items":shown})
-    per=int(density)
-    cols=per//2
+    per=10
+    cols=5
     pages=[]
     for offset in range(0,max(1,len(visible)),per):
-        # 8 portrait tiles are 3x4, without a sidebar. 12 use a compact 2x3 grid.
-        if per==8:
-            tiles=[{"type":"button","layout":"0,0,2,1","title":"Фильтры","action":action(view="filters",section="all"),"round":2},
-                   {"type":"button","layout":"14,0,2,1","title":"12","action":action(density="12"),"round":2}]
-        else:
-            tiles=[{"type":"button","layout":"0,0,4,1","title":"Фильтры","action":action(view="filters",section="all"),"round":2},
-                   {"type":"button","layout":"12,0,4,1","title":"8 карточек","action":action(density="8"),"round":2}]
+        # Five large portrait tiles per row; 16 x 8 MSX grid.
+        tiles=[{"type":"button","layout":"0,0,1,1","title":"⚙","selection":{"headline":"Фильтры"},"action":action(view="filters",section="all"),"round":2}]
         for n,row in enumerate(visible[offset:offset+per]):
             tile=dict(row)
-            layout=f"{2+(n%cols)*3},{(n//cols)*4},3,4" if per==8 else f"{2+(n%cols)*2},{1+(n//cols)*3},2,3"
+            layout=f"{1+(n%cols)*3},{(n//cols)*4},3,4"
             tile.update(type="separate",layout=layout,color="#202d3f",imageFiller="fit",imageOverlay=0,imagePreload=False,round=True)
             tiles.append(tile)
         if not visible:
