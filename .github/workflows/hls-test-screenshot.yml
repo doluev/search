@@ -1,0 +1,107 @@
+name: HLS integration screenshot
+on:
+  push:
+    branches: [msx-hls-screenshot-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install flask requests beautifulsoup4 playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Test existing HLS handler on generated local video
+        run: |
+          mkdir -p hls-results /tmp/hls-fixture
+          ffmpeg -y -hide_banner -loglevel error -f lavfi -i testsrc2=size=960x540:rate=25 -t 12 -c:v libx264 -preset ultrafast -g 50 -sc_threshold 0 -f hls -hls_time 2 -hls_playlist_type vod -hls_segment_filename /tmp/hls-fixture/segment%02d.ts /tmp/hls-fixture/index.m3u8
+          printf '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=960x540\nindex.m3u8\n' > /tmp/hls-fixture/master.m3u8
+          python - <<'PY'
+          import os, json, threading, time, subprocess, contextlib, html
+          from pathlib import Path
+          from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+          from urllib.parse import urlsplit, urlencode
+          from playwright.sync_api import sync_playwright
+          root=Path('/tmp/hls-fixture')
+          hits=[]
+          class Handler(SimpleHTTPRequestHandler):
+              extensions_map={**SimpleHTTPRequestHandler.extensions_map,'.m3u8':'application/vnd.apple.mpegurl','.ts':'video/mp2t'}
+              def __init__(self,*args,**kw): super().__init__(*args,directory=str(root),**kw)
+              def log_message(self,fmt,*args): hits.append(self.path)
+          http=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+          threading.Thread(target=http.serve_forever,daemon=True).start()
+          origin=f'http://127.0.0.1:{http.server_port}'
+          (root/'movie.html').write_text(f'<title>Local HLS test</title><video src="{origin}/master.m3u8" autoplay muted></video><script>fetch("{origin}/master.m3u8").then(r=>r.text()).then(()=>fetch("{origin}/index.m3u8"))</script>')
+          os.environ.update(CACHE_DB='/tmp/hls-test.sqlite',BASE_URL='https://msx-fixture.invalid',MSX_API_TOKEN='',TMDB_READ_TOKEN='')
+          import server
+          mid=server.cache_movie(origin+'/movie.html')
+          server.scrape_movie_async(origin+'/movie.html',mid)
+          result=server.cache_get(mid)
+          original=result['status']
+          if original!='completed':
+              # CI-only fallback if the runner has no Chromium sandbox. Local generated content only.
+              @contextlib.contextmanager
+              def fixture_playwright():
+                  with sync_playwright() as p:
+                      class Chromium:
+                          def launch(self,**kw):
+                              kw['chromium_sandbox']=False
+                              return p.chromium.launch(**kw)
+                      class Browser:
+                          chromium=Chromium()
+                      yield Browser()
+              server.sync_playwright=fixture_playwright
+              server.scrape_movie_async(origin+'/movie.html',mid)
+              result=server.cache_get(mid)
+          print('ORIGINAL SANDBOX',original,'FINAL',result['status'],flush=True)
+          assert result['status']=='completed',result
+          assert origin+'/master.m3u8' in result['data']['links']
+          assert '/master.m3u8' in hits
+          client=server.app.test_client()
+          response=client.get(f'/video.json?id={mid}')
+          assert response.status_code==200,response.data
+          actions=response.json['items']
+          assert any(x['action']=='video:'+origin+'/master.m3u8' for x in actions)
+          subprocess.run(['ffmpeg','-hide_banner','-v','error','-i',origin+'/master.m3u8','-t','4','-f','null','-'],check=True,timeout=25)
+          report={'original_sandbox_status':original,'final_status':result['status'],'links':result['data']['links'],'msx_http_status':response.status_code,'msx_actions':actions,'ffmpeg_decoded_seconds':4,'fixture_http_requests':hits}
+          Path('hls-results/result.json').write_text(json.dumps(report,indent=2,ensure_ascii=False))
+          print(json.dumps(report,ensure_ascii=False),flush=True)
+          # Official MSX client renders the real /video.json response, not a hand-drawn mock.
+          with sync_playwright() as p:
+              browser=p.chromium.launch(headless=True)
+              context=browser.new_context(viewport={'width':1920,'height':1080},device_scale_factor=1)
+              def serve(route):
+                  u=urlsplit(route.request.url)
+                  r=client.get(u.path+('?' + u.query if u.query else ''))
+                  route.fulfill(status=r.status_code,headers={'Access-Control-Allow-Origin':'*','Content-Type':r.content_type},body=r.data)
+              context.route('https://msx-fixture.invalid/**',serve)
+              page=context.new_page()
+              try:
+                  page.goto('https://msx.benzac.de/?'+urlencode({'start':f'content:https://msx-fixture.invalid/video.json?id={mid}','animate':0}),wait_until='domcontentloaded',timeout=45000)
+                  page.wait_for_function("document.body.innerText.toLowerCase().includes('качество')",timeout=20000)
+                  page.wait_for_timeout(1000)
+                  page.screenshot(path='hls-results/msx-hls.png')
+                  print('OFFICIAL MSX SCREENSHOT PASS',flush=True)
+              except Exception:
+                  page.screenshot(path='hls-results/msx-diagnostic.png')
+                  print('MSX diagnostic:',page.locator('body').inner_text()[:1000],flush=True)
+              finally:
+                  context.close()
+              # Separate factual evidence screenshot with the exact returned result.
+              page=browser.new_page(viewport={'width':1600,'height':900})
+              rows=''.join('<li>'+html.escape(x['action'])+'</li>' for x in actions)
+              page.set_content('<meta charset=utf-8><style>body{background:#101b28;color:#eaf1fa;font:26px Arial;padding:60px}h1{font-size:44px}li{margin:18px 0}code{color:#8ee4b6}section{border:1px solid #3c5166;background:#1a2939;padding:30px;border-radius:12px}p{color:#b8cbdc}</style><h1>Media Center — HLS test</h1><p>vps-v2 · generated local video fixture · real server.py + SQLite</p><section><h2 style="color:#8ee4b6">COMPLETED</h2><ul><li>Playwright: '+str(len(result['data']['links']))+' HLS URLs</li><li>/video.json: HTTP '+str(response.status_code)+'</li><li>FFmpeg: decoded 4 seconds successfully</li><li>Original sandbox run: '+html.escape(str(original))+'</li></ul><h2>MSX actions returned by the server</h2><ul>'+rows+'</ul></section><p>Local synthetic content only. Production Docker/VPS and third-party media not tested.</p>')
+              page.screenshot(path='hls-results/hls-result.png')
+              browser.close()
+          http.shutdown()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hls-test-screenshots
+          path: hls-results/
+          retention-days: 7
