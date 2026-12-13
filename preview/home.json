@@ -1,0 +1,1013 @@
+{
+  "type": "pages",
+  "headline": "Media Center • DEMO",
+  "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-0-wide.svg",
+  "pages": [
+    {
+      "items": [
+        {
+          "type": "control",
+          "layout": "0,0,2,1",
+          "label": "RU",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/library.json",
+          "id": "ui-0",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "{col:#42E4D2}RU{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "2,0,2,1",
+          "label": "ENG",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/library.json",
+          "id": "ui-1",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "{col:#42E4D2}ENG{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "4,0,4,1",
+          "label": "Новинки",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/library.json",
+          "id": "ui-2",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "{col:#42E4D2}Новинки{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "8,0,4,1",
+          "label": "Продолжить",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-0.json",
+          "id": "ui-3",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "{col:#42E4D2}Продолжить{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "default",
+          "layout": "0,1,6,4",
+          "color": "#172b42",
+          "titleHeader": "ПРОДОЛЖИТЬ ПРОСМОТР",
+          "headline": "Северное сияние",
+          "text": "Демонстрационная сборка V7",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-0.svg",
+          "imageWidth": 2.67,
+          "imageFiller": "fit",
+          "imageOverlay": 0,
+          "round": true,
+          "selection": {
+            "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-0-wide.svg",
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          },
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-0.json",
+          "id": "ui-4"
+        },
+        {
+          "type": "separate",
+          "layout": "6,1,2,4",
+          "title": "Последний маяк",
+          "titleFooter": "2026 • Демо",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-1.svg",
+          "imageFiller": "fit",
+          "imageOverlay": 0,
+          "round": true,
+          "color": "#172b42",
+          "selection": {
+            "headline": "Последний маяк",
+            "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-1-wide.svg",
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          },
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-1.json",
+          "id": "ui-5"
+        },
+        {
+          "type": "separate",
+          "layout": "8,1,2,4",
+          "title": "Орбита",
+          "titleFooter": "2026 • Демо",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-2.svg",
+          "imageFiller": "fit",
+          "imageOverlay": 0,
+          "round": true,
+          "color": "#172b42",
+          "selection": {
+            "headline": "Орбита",
+            "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-2-wide.svg",
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          },
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-2.json",
+          "id": "ui-6"
+        },
+        {
+          "type": "separate",
+          "layout": "10,1,2,4",
+          "title": "Дорога домой",
+          "titleFooter": "2026 • Демо",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-3.svg",
+          "imageFiller": "fit",
+          "imageOverlay": 0,
+          "round": true,
+          "color": "#172b42",
+          "selection": {
+            "headline": "Дорога домой",
+            "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-3-wide.svg",
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          },
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-3.json",
+          "id": "ui-7"
+        },
+        {
+          "type": "control",
+          "layout": "0,5,3,1",
+          "label": "Мой список",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/library.json",
+          "id": "ui-8",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "{col:#42E4D2}Мой список{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "3,5,3,1",
+          "label": "Избранное",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/library.json",
+          "id": "ui-9",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "{col:#42E4D2}Избранное{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "6,5,3,1",
+          "label": "История",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/library.json",
+          "id": "ui-10",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "{col:#42E4D2}История{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "Настройки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "9,5,3,1",
+          "label": "Настройки",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/settings.json",
+          "id": "ui-11",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-0",
+                  "data": {
+                    "label": "RU",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-search.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "ENG",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-language.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Новинки",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-new-releases.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-3",
+                  "data": {
+                    "label": "Продолжить",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-8",
+                  "data": {
+                    "label": "Мой список",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-9",
+                  "data": {
+                    "label": "Избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-10",
+                  "data": {
+                    "label": "История",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-history.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-11",
+                  "data": {
+                    "label": "{col:#42E4D2}Настройки{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-settings-active.svg",
+                    "color": "#183F47"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "action": "settings:rounded_style:1"
+    }
+  ]
+}

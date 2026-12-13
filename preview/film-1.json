@@ -1,0 +1,167 @@
+{
+  "type": "pages",
+  "headline": "Последний маяк",
+  "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-1-wide.svg",
+  "pages": [
+    {
+      "items": [
+        {
+          "type": "default",
+          "layout": "0,0,4,6",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-1.svg",
+          "imageFiller": "fit",
+          "imageOverlay": 0,
+          "color": "#101c2c",
+          "round": true,
+          "action": "video:https://msx.benzac.de/media/video1.mp4",
+          "id": "ui-0",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "В избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Хочу посмотреть",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "8,4,4,1",
+          "label": "В избранное",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "info:Демо — сохранение отключено",
+          "id": "ui-1",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "{col:#42E4D2}В избранное{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star-active.svg",
+                    "color": "#183F47"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Хочу посмотреть",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "control",
+          "layout": "4,4,4,1",
+          "label": "Хочу посмотреть",
+          "color": "#24354a",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+          "imageFiller": "fit",
+          "round": 2,
+          "action": "info:Демо — сохранение отключено",
+          "id": "ui-2",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "В избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "{col:#42E4D2}Хочу посмотреть{col}",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark-active.svg",
+                    "color": "#183F47"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "space",
+          "layout": "4,0,8,1",
+          "color": "#132438",
+          "headline": "Приключения • 2026",
+          "title": "{col:#42E4D2}Демонстрация{col}",
+          "alignment": "title-right|text-left",
+          "centration": "title|text"
+        },
+        {
+          "type": "space",
+          "layout": "4,1,8,3",
+          "color": "#132438",
+          "headline": "О фильме",
+          "text": "{txt:msx-white:Учебная карточка для проверки интерфейса на телевизоре. Изображения созданы для демонстрации. Кнопка Смотреть запускает официальный тестовый ролик MSX.}"
+        },
+        {
+          "type": "default",
+          "layout": "4,5,8,1",
+          "headline": "Смотреть",
+          "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-play-circle.svg",
+          "imageWidth": 1,
+          "imageFiller": "fit",
+          "centration": "text",
+          "alignment": "text-center",
+          "color": "#146c69",
+          "wrapperColor": "#146c69",
+          "round": true,
+          "action": "video:https://msx.benzac.de/media/video1.mp4",
+          "id": "ui-5",
+          "selection": {
+            "action": "data",
+            "data": {
+              "actions": [
+                {
+                  "action": "update:content:ui-1",
+                  "data": {
+                    "label": "В избранное",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-star.svg",
+                    "color": "#24354a"
+                  }
+                },
+                {
+                  "action": "update:content:ui-2",
+                  "data": {
+                    "label": "Хочу посмотреть",
+                    "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/icon-bookmark.svg",
+                    "color": "#24354a"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "type": "pages",
+  "headline": "Оформление",
+  "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-0-wide.svg",
+  "pages": [
+    {
+      "items": [
+        {
+          "type": "button",
+          "layout": "0,0,6,1",
+          "title": "Включить скругления",
+          "action": "settings:rounded_style:1"
+        },
+        {
+          "type": "button",
+          "layout": "0,1,6,1",
+          "title": "Выключить скругления",
+          "action": "settings:rounded_style:0"
+        },
+        {
+          "type": "button",
+          "layout": "0,2,6,1",
+          "title": "Главное меню",
+          "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/home.json"
+        },
+        {
+          "type": "button",
+          "layout": "6,0,6,1",
+          "title": "Тест MP4",
+          "action": "video:https://msx.benzac.de/media/video1.mp4"
+        },
+        {
+          "type": "button",
+          "layout": "6,1,6,1",
+          "title": "Тест HLS",
+          "action": "video:https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8"
+        }
+      ]
+    }
+  ]
+}

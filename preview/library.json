@@ -1,0 +1,105 @@
+{
+  "type": "pages",
+  "headline": "Демонстрационный каталог",
+  "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-0-wide.svg",
+  "template": {
+    "type": "separate",
+    "layout": "0,0,3,6",
+    "color": "#202d3f",
+    "imageFiller": "fit",
+    "imageOverlay": 0,
+    "round": true
+  },
+  "items": [
+    {
+      "type": "separate",
+      "title": "Северное сияние",
+      "titleFooter": "2026 • Демо",
+      "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-0.svg",
+      "imageFiller": "fit",
+      "imageOverlay": 0,
+      "round": true,
+      "color": "#172b42",
+      "selection": {
+        "headline": "Северное сияние",
+        "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-0-wide.svg"
+      },
+      "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-0.json"
+    },
+    {
+      "type": "separate",
+      "title": "Последний маяк",
+      "titleFooter": "2026 • Демо",
+      "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-1.svg",
+      "imageFiller": "fit",
+      "imageOverlay": 0,
+      "round": true,
+      "color": "#172b42",
+      "selection": {
+        "headline": "Последний маяк",
+        "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-1-wide.svg"
+      },
+      "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-1.json"
+    },
+    {
+      "type": "separate",
+      "title": "Орбита",
+      "titleFooter": "2026 • Демо",
+      "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-2.svg",
+      "imageFiller": "fit",
+      "imageOverlay": 0,
+      "round": true,
+      "color": "#172b42",
+      "selection": {
+        "headline": "Орбита",
+        "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-2-wide.svg"
+      },
+      "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-2.json"
+    },
+    {
+      "type": "separate",
+      "title": "Дорога домой",
+      "titleFooter": "2026 • Демо",
+      "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-3.svg",
+      "imageFiller": "fit",
+      "imageOverlay": 0,
+      "round": true,
+      "color": "#172b42",
+      "selection": {
+        "headline": "Дорога домой",
+        "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-3-wide.svg"
+      },
+      "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-3.json"
+    },
+    {
+      "type": "separate",
+      "title": "Тихий океан",
+      "titleFooter": "2026 • Демо",
+      "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-4.svg",
+      "imageFiller": "fit",
+      "imageOverlay": 0,
+      "round": true,
+      "color": "#172b42",
+      "selection": {
+        "headline": "Тихий океан",
+        "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-4-wide.svg"
+      },
+      "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-4.json"
+    },
+    {
+      "type": "separate",
+      "title": "Город будущего",
+      "titleFooter": "2026 • Демо",
+      "image": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-5.svg",
+      "imageFiller": "fit",
+      "imageOverlay": 0,
+      "round": true,
+      "color": "#172b42",
+      "selection": {
+        "headline": "Город будущего",
+        "background": "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/art-5-wide.svg"
+      },
+      "action": "content:https://raw.githubusercontent.com/doluev/search/tv-preview/preview/film-5.json"
+    }
+  ]
+}
