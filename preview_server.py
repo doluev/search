@@ -1,4 +1,4 @@
-"""Isolated TV UI preview, no accounts or third-party catalog playback."""
+"""TV UI preview with public metadata and explicitly configured HLS playback."""
 import json
 import os
 import re
@@ -11,14 +11,15 @@ import requests
 from bs4 import BeautifulSoup
 from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory, abort, Response
+from preview_hls import playback_action
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
-VERSION = "2.3.2"
-BUILD = "V10.2"
+VERSION = "2.3.3"
+BUILD = "V10.3"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -35,7 +36,7 @@ def headers(response):
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", mode="tv-preview", catalog="kinovod-primary", ui="fixed-ten-posters", version=VERSION, build=BUILD)
+    return jsonify(status="ok", mode="tv-preview", catalog="kinovod-primary", ui="fixed-ten-posters", playback="configured-hls", version=VERSION, build=BUILD)
 
 @app.get("/")
 @app.get("/msx/start.json")
@@ -104,7 +105,6 @@ def search():
 
 # Public metadata only; no player page scripts, stream URLs, cookies, or browser.
 SOURCE="https://www.kinovod.xyz"
-SAMPLE="video:https://msx.benzac.de/media/video1.mp4"
 _CACHE=OrderedDict()
 _QUERIES=OrderedDict()
 _LOCK=threading.Lock()
@@ -277,6 +277,7 @@ def live_detail(ident):
     if not entry or time.monotonic()-entry[0]>3600:
         return message("Карточка устарела","Выполните поиск заново.")
     _,link,title,year,rating,poster=entry
+    catalog_title,catalog_year=title,year
     try:
         soup=fetch_html(link)
         title=text_value(soup.select_one("h1")) or title
@@ -295,12 +296,14 @@ def live_detail(ident):
         data["headline"]=safe_text(title)
         items=data["pages"][0]["items"]
         items[0]["image"]=poster
-        items[0]["action"]=SAMPLE
+        action=playback_action(catalog_title,catalog_year) or playback_action(title,year)
+        unavailable="info:Для этого фильма HLS-поток не настроен"
+        items[0]["action"]=action or unavailable
         items[3]["headline"]=safe_text(" • ".join(genres+[year]) or "Фильм")
         items[3]["title"]="{col:#42E4D2}Рейтинг: "+safe_text(rating or "нет данных")+"{col}"
         items[4]["text"]="{txt:msx-white:"+safe_text(description)+"}"
-        items[-1]["headline"]="Тест видео"
-        items[-1]["action"]=SAMPLE
+        items[-1]["headline"]="Смотреть" if action else "HLS не настроен"
+        items[-1]["action"]=action or unavailable
         return jsonify(data)
     except Exception:
         app.logger.warning("Detail fetch failed",exc_info=True)
