@@ -51,5 +51,5 @@ with patch("recommendations.requests.get",return_value=Mock(status_code=200,json
     assert find_backdrop("Exact Test","2020")=="https://image.tmdb.org/t/p/w1280/test.jpg"
     assert req.call_count==1
     assert find_backdrop("Exact Test","2021")==""
-with patch("recommendations.requests.get",return_value=Mock(status_code=200,json=lambda:{"results":[row,dict(row,id=456)]})):
-    assert find_backdrop("Exact Test","2019")==""
+with patch("recommendations.requests.get",return_value=Mock(status_code=200,json=lambda:{"results":[dict(row,release_date="2022-01-01"),dict(row,id=456,release_date="2022-01-01")]})):
+    assert find_backdrop("Exact Test","2022")==""

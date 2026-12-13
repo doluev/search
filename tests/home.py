@@ -52,6 +52,14 @@ with tempfile.TemporaryDirectory() as d:
     assert client.post("/ui/theme",query_string={"theme":"cinema"}).status_code==401
     assert client.post("/ui/theme",query_string={"token":a,"theme":"cinema"}).status_code==200
     assert client.get("/ui/settings.json",query_string={"token":a}).status_code==200
+    from unittest.mock import patch
+    with patch("server.find_backdrop",return_value="https://image.tmdb.org/t/p/w1280/demo.jpg"):
+        u={"token":a,"title":"Film","year":"2020"}
+        assert client.get("/ui/resolve-backdrop",query_string=u).json["response"]["data"]["url"].endswith("/demo.jpg")
+        assert client.post("/ui/resolve-backdrop",query_string=u).status_code==200
+    with patch("server.find_backdrop",return_value=""):
+        assert client.get("/ui/resolve-backdrop",query_string=u).json["response"]["data"]["url"].endswith("/ui/backdrop.svg")
+    assert client.get("/ui/resolve-backdrop",query_string={"title":"Film","year":"2020"}).status_code==401
     occupied=set()
     for item in items:
         x,y,w,h=map(int,item["layout"].split(","))

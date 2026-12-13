@@ -637,12 +637,12 @@ def history_list():
     items = []
     for raw,state in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"image":meta["image"],"titleFooter":"Завершено" if state==2 else "Начато","action":"content:" + action_url("/input",input=meta["title"])})
+        items.append({"title":meta["title"],"image":meta["image"],"titleFooter":"Завершено" if state==2 else "Начато","selection":poster_selection(meta["title"],meta.get("year","")),"action":"content:" + action_url("/input",input=meta["title"])})
     if not items:
         items.append({"title":"История пока пуста"})
     else:
         items.append({"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")})
-    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items})
+    return jsonify({"type":"list","background":ui_backdrop_url(),"headline":"История просмотра","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items})
 
 @app.route("/history/confirm.json")
 def history_confirm():
@@ -1027,7 +1027,7 @@ def continue_list():
     items = []
     for (raw,) in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"content:" + action_url("/input",input=meta["title"])})
+        items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","selection":poster_selection(meta["title"],meta.get("year","")),"action":"content:" + action_url("/input",input=meta["title"])})
     return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items or [{"title":"Нет незавершённых просмотров"}]})
 
 @app.route("/preferences.json")
