@@ -84,3 +84,35 @@ with patch.object(preview_server.requests,"get",return_value=response):
     assert result.status_code==200 and result.mimetype=="image/jpeg"
     assert result.data==b"\xff\xd8\xff\xd9"
 print("Poster delivery regression PASS",BUILD)
+
+# Direct HLS adapter and movie card wiring; no upstream player extraction.
+from tempfile import TemporaryDirectory
+from pathlib import Path
+import json
+import preview_hls
+hls="https://devstreaming-cdn.apple.com/videos/streaming/examples/bipbop_16x9/bipbop_16x9_variant.m3u8"
+with TemporaryDirectory() as temp:
+    config=Path(temp)/"config.json"
+    config.write_text(json.dumps({"streams":[{"title":"Film 0","year":"2025","url":hls}]}),encoding="utf-8")
+    assert preview_hls.playback_action(" film  0 ","2025",config)=="video:"+hls
+    assert preview_hls.playback_action("Film 0","2024",config) is None
+    assert preview_hls.validate_hls_url("https://example.com/master.m3u8") is None
+    assert preview_hls.validate_hls_url("https://user:pass@host.test/master.m3u8") is None
+    assert preview_hls.validate_hls_url("https://host.test/video.mp4") is None
+    card=c.get("/catalog.json").json["pages"][0]["items"][1]
+    path=urlsplit(card["action"].removeprefix("content:")).path
+    detail=BeautifulSoup("<h1>Film 0</h1>","html.parser")
+    with patch.object(preview_hls,"CONFIG_PATH",config), patch.object(preview_server,"fetch_html",return_value=detail):
+        result=c.get(path)
+        assert result.status_code==200
+        items=result.json["pages"][0]["items"]
+        assert items[0]["action"]==items[-1]["action"]=="video:"+hls
+        assert items[-1]["headline"]=="Смотреть"
+    config.write_text('{"streams":[]}',encoding="utf-8")
+    with patch.object(preview_hls,"CONFIG_PATH",config), patch.object(preview_server,"fetch_html",return_value=detail):
+        result=c.get(path)
+        assert result.status_code==200
+        items=result.json["pages"][0]["items"]
+        assert items[-1]["headline"]=="HLS не настроен"
+        assert items[0]["action"].startswith("info:")
+print("Configured HLS integration PASS",BUILD)
