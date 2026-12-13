@@ -1,0 +1,76 @@
+name: Official MSX series screenshots
+on:
+  push:
+    branches: [msx-series-screenshot-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install flask requests beautifulsoup4 playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Capture actual official MSX browser rendering
+        run: |
+          mkdir -p msx-screenshots
+          python - <<'PY'
+          import os, json
+          from pathlib import Path
+          from urllib.parse import urlsplit, urlencode
+          from bs4 import BeautifulSoup
+          from playwright.sync_api import sync_playwright
+          os.environ.update(BASE_URL="https://msx-fixture.invalid", CACHE_DB="/tmp/msx-screenshot-fixture.sqlite", MSX_API_TOKEN="test-fixture-only", TMDB_READ_TOKEN="")
+          import server
+          from series_metadata import parse_series
+          base=server.BASE_URL
+          movie_id=server.cache_movie(base+"/serial/example","8.0")
+          root={"@type":"TVSeries","containsSeason":[{"seasonNumber":s,"episode":[{"episodeNumber":n,"name":name} for n,name in enumerate(names,1)]} for s,names in [(1,["Начало","Встреча","Выбор","Возвращение","Финал"]),(2,["Новая глава","Решение","Поворот","Развязка"]),(3,["Продолжение","Дорога","Конец"])]]}
+          metadata=parse_series(BeautifulSoup('<script type="application/ld+json">'+json.dumps(root)+'</script>',"html.parser"))
+          details={"type":"pages","headline":"Тестовый сериал","pages":[{"headline":"Россия, 2025","items":[{"type":"default","layout":"0,0,8,6","headline":"Тестовый сериал","text":"Демонстрационные метаданные для проверки реального отображения MSX. Сезоны и серии загружаются из действующего маршрута vps-v2.","titleHeader":"Жанры: Драма","title":"Рейтинг: 8.0","titleFooter":"2025","image":base+"/fixture-poster.svg","imageFiller":"cover","imageWidth":4}]}],"_series":metadata,"_series_revision":2}
+          server.save_details(movie_id,details)
+          client=server.app.test_client()
+          poster='<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><rect width="100%" height="100%" fill="#132438"/><rect x="45" y="45" width="510" height="810" rx="8" fill="none" stroke="#698a9d" stroke-width="4"/><text x="300" y="445" fill="white" font-size="40" text-anchor="middle" font-family="sans-serif">TEST SERIES</text></svg>'
+          routes=[("01-series",f"/search/{movie_id}.json","Сезоны и серии"),("02-seasons",f"/series/{movie_id}.json","Сезон 1"),("03-episodes",f"/series/{movie_id}/1.json","Серия 1"),("04-episode",f"/series/{movie_id}/1/1.json","S01E01")]
+          out=Path("msx-screenshots")
+          def respond(route):
+              u=urlsplit(route.request.url)
+              if u.path=="/fixture-poster.svg":
+                  route.fulfill(status=200,content_type="image/svg+xml",headers={"Access-Control-Allow-Origin":"*"},body=poster)
+              else:
+                  path=u.path+("?" + u.query if u.query else "")
+                  res=client.get(path)
+                  route.fulfill(status=res.status_code,headers={"Access-Control-Allow-Origin":"*","Content-Type":res.content_type},body=res.data)
+          with sync_playwright() as pw:
+              browser=pw.chromium.launch(headless=True)
+              for name,path,expected in routes:
+                  ctx=browser.new_context(viewport={"width":1920,"height":1080},device_scale_factor=1)
+                  ctx.route(base+"/**",respond)
+                  page=ctx.new_page()
+                  url="https://msx.benzac.de/?"+urlencode({"start":"content:"+base+path+"?token=test-fixture-only","animate":0})
+                  print("Loading official MSX:",name,flush=True)
+                  try:
+                      page.goto(url,wait_until="domcontentloaded",timeout=45000)
+                      page.wait_for_function("(s)=>document.body.innerText.includes(s)",arg=expected,timeout=30000)
+                      page.wait_for_timeout(1200)
+                      page.screenshot(path=str(out/(name+".png")))
+                      print("PASS",name,page.url,flush=True)
+                  except Exception:
+                      page.screenshot(path=str(out/(name+"-diagnostic.png")))
+                      print(page.locator("body").inner_text()[:1000],flush=True)
+                      raise
+                  finally:
+                      ctx.close()
+              browser.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: official-msx-series-screenshots
+          path: msx-screenshots/
+          retention-days: 7
