@@ -1,9 +1,8 @@
 {
-  "streams": [
-    {
-      "title": "Пример фильма",
-      "year": "2026",
-      "url": "https://example.com/master.m3u8"
-    }
-  ]
+  "discovery": {
+    "enabled": false,
+    "page_origins": [],
+    "media_origins": []
+  },
+  "streams": []
 }
