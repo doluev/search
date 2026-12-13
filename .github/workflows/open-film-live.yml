@@ -1,0 +1,161 @@
+name: Live open-film playback in MSX
+on:
+  push:
+    branches: [msx-open-film-live-test]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install flask requests beautifulsoup4 playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Check public CC-BY film without bypassing access controls
+        run: |
+          mkdir -p live-results
+          python - <<'PY'
+          import os, json, time, contextlib, re
+          from pathlib import Path
+          from urllib.parse import urlsplit, urlencode
+          from playwright.sync_api import sync_playwright
+          out=Path('live-results')
+          source='https://www.kinovod.xyz/film/317784-bolshoy-bak'
+          report={'film':'Big Buck Bunny (2008)','license':'CC BY 3.0, Blender Foundation','source':source,'no_source_substitution':True,'msx_played':False}
+          def save():
+              (out/'result.json').write_text(json.dumps(report,indent=2,ensure_ascii=False))
+              print(json.dumps(report,ensure_ascii=False),flush=True)
+          os.environ.update(CACHE_DB='/tmp/open-film-live.sqlite',BASE_URL='https://msx-fixture.invalid',MSX_API_TOKEN='',TMDB_READ_TOKEN='')
+          import server
+          mid=server.cache_movie(source)
+          server.scrape_movie_async(source,mid)
+          row=server.cache_get(mid)
+          report['stock_status']=row['status']
+          report['stock_reason']=(row.get('data') or {}).get('reason')
+          if report['stock_reason']=='browser_launch_failed':
+              @contextlib.contextmanager
+              def ci_browser():
+                  with sync_playwright() as p:
+                      class Chromium:
+                          def launch(self,**kw):
+                              kw['chromium_sandbox']=False
+                              return p.chromium.launch(**kw)
+                      class Engine:
+                          chromium=Chromium()
+                      yield Engine()
+              server.sync_playwright=ci_browser
+              server.scrape_movie_async(source,mid)
+              row=server.cache_get(mid)
+          report['parser_status']=row['status']
+          report['parser_reason']=(row.get('data') or {}).get('reason')
+          report['parser_diagnostic']=(row.get('data') or {}).get('diagnostic')
+          report['parser_candidate_count']=len((row.get('data') or {}).get('links') or [])
+          save()
+          def media_state(page):
+              states=[]
+              for frame in page.frames:
+                  try:
+                      states.extend(frame.evaluate("""() => [...document.querySelectorAll('video')].map(v=>({time:v.currentTime,duration:Number.isFinite(v.duration)?v.duration:null,width:v.videoWidth,height:v.videoHeight,paused:v.paused,ready:v.readyState,error:v.error?v.error.code:null}))"""))
+                  except Exception: pass
+              return states
+          with sync_playwright() as p:
+              browser=p.chromium.launch(headless=True)
+              context=browser.new_context(viewport={'width':1920,'height':1080},device_scale_factor=1)
+              page=context.new_page()
+              candidates=[]
+              def observe(request):
+                  try:
+                      u=urlsplit(request.url)
+                      if u.scheme=='https' and u.path.lower().endswith('.m3u8') and request.url not in candidates:
+                          candidates.append(request.url)
+                  except ValueError: pass
+              page.on('request',observe)
+              try:
+                  resp=page.goto(source,wait_until='domcontentloaded',timeout=30000)
+                  report['browser_http_status']=resp.status if resp else None
+                  page.wait_for_timeout(2000)
+                  report['browser_title']=page.title()
+                  page.screenshot(path=str(out/'source-page.png'))
+                  report['passive_browser_candidates']=len(candidates)
+                  # Ordinary public user interaction only. No forced clicks, login,
+                  # private endpoints, header/cookie transfer or access-control bypass.
+                  if not candidates and not report['parser_candidate_count']:
+                      play=page.get_by_text(re.compile(r'^СМОТРЕТЬ$',re.I),exact=True)
+                      if play.count()==1 and play.first.is_visible():
+                          play.first.click(timeout=4000)
+                          report['ordinary_watch_click']=True
+                          page.wait_for_timeout(12000)
+                      else:
+                          report['ordinary_watch_click']=False
+                  report['browser_candidates']=len(candidates)
+                  report['source_video_states']=media_state(page)
+                  page.screenshot(path=str(out/'source-after.png'))
+              except Exception as e:
+                  report['browser_error']=type(e).__name__
+                  try: page.screenshot(path=str(out/'source-after.png'))
+                  except Exception: pass
+              context.close()
+              save()
+              client=server.app.test_client()
+              if row['status']=='completed':
+                  report['delivery_mode']='existing_parser'
+              elif candidates:
+                  # Test-only delivery of the openly licensed title, not a production patch.
+                  server.set_status(mid,'completed',{'title':'Big Buck Bunny','links':candidates[:3]})
+                  report['delivery_mode']='ordinary_browser_observation_test_only'
+              else:
+                  report['delivery_mode']='no_manifest'
+              if report['delivery_mode']!='no_manifest':
+                  response=client.get('/video.json?id='+str(mid))
+                  report['video_json_http_status']=response.status_code
+                  payload=response.json
+                  items=(payload or {}).get('items',[])
+                  report['msx_item_count']=len(items)
+                  for i,item in enumerate(items[:3]):
+                      if not str(item.get('action','')).startswith('video:https://'):
+                          continue
+                      ctx=browser.new_context(viewport={'width':1920,'height':1080},device_scale_factor=1)
+                      # Preserve actual returned action; isolate each candidate for the test.
+                      data={**payload,'items':[item]}
+                      def deliver(route):
+                          route.fulfill(status=200,content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=json.dumps(data,ensure_ascii=False))
+                      ctx.route('https://msx-fixture.invalid/**',deliver)
+                      screen=ctx.new_page()
+                      try:
+                          screen.goto('https://msx.benzac.de/?'+urlencode({'start':f'content:https://msx-fixture.invalid/video.json?id={mid}','animate':0}),wait_until='domcontentloaded',timeout=45000)
+                          screen.wait_for_function("document.body.innerText.toLowerCase().includes('качество')",timeout=20000)
+                          screen.keyboard.press('Enter')
+                          first=None
+                          deadline=time.monotonic()+18
+                          while time.monotonic()<deadline:
+                              screen.wait_for_timeout(500)
+                              active=[s for s in media_state(screen) if s['width']>0 and s['time']>2 and not s['paused'] and s['duration'] and 450<s['duration']<800]
+                              if active:
+                                  first=active[0]; break
+                          if first:
+                              screen.wait_for_timeout(3500)
+                              later=media_state(screen)
+                              report['msx_first_state']=first
+                              report['msx_later_states']=later
+                              report['msx_played']=any(s['width']>0 and s['time']>first['time']+1 and not s['paused'] for s in later)
+                          screen.screenshot(path=str(out/('msx-playing.png' if report['msx_played'] else f'msx-diagnostic-{i}.png')))
+                      except Exception as e:
+                          report['msx_error']=type(e).__name__
+                          screen.screenshot(path=str(out/f'msx-diagnostic-{i}.png'))
+                      finally:
+                          ctx.close()
+                          save()
+                      if report['msx_played']: break
+              browser.close()
+          save()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-open-film-screenshots
+          path: live-results/
+          retention-days: 7
