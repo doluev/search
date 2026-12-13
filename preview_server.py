@@ -10,15 +10,15 @@ from urllib.parse import urljoin, urlsplit, urlencode
 import requests
 from bs4 import BeautifulSoup
 from pathlib import Path
-from flask import Flask, jsonify, request, send_from_directory, abort
+from flask import Flask, jsonify, request, send_from_directory, abort, Response
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
-VERSION = "2.3.1"
-BUILD = "V10.1"
+VERSION = "2.3.2"
+BUILD = "V10.2"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -141,9 +141,52 @@ def text_value(node, limit=200):
 def safe_text(value):
     return str(value).replace("{","(").replace("}",")")
 
+_POSTER_PATH=re.compile(r"/storage/(?:[0-9]{2,4}x[0-9]{2,4}/)?posters/[0-9]{4}/[0-9]{2}/[A-Za-z0-9_-]+\.(?:jpg|jpeg|png|webp)",re.I)
+_POSTER_CACHE=OrderedDict()
+_POSTER_SLOTS=threading.BoundedSemaphore(3)
+
 def image_url(node,base):
-    value=urljoin(base,node.get("src","")) if node else ""
-    return value if urlsplit(value).scheme=="https" and urlsplit(value).netloc else BASE+"/preview/art-0.svg"
+    if node:
+        for attr in ("data-src","data-original","src"):
+            raw=node.get(attr)
+            if not raw: continue
+            url=urlsplit(urljoin(base,raw))
+            if url.scheme=="https" and url.netloc==urlsplit(SOURCE).netloc and _POSTER_PATH.fullmatch(url.path):
+                return BASE+"/poster"+url.path
+    return BASE+"/preview/art-0.svg"
+
+@app.get("/poster/<path:poster_path>")
+def poster_asset(poster_path):
+    path="/"+poster_path
+    if not _POSTER_PATH.fullmatch(path): abort(404)
+    now=time.monotonic()
+    with _LOCK:
+        hit=_POSTER_CACHE.get(path)
+        if hit and now-hit[0]<86400:
+            _POSTER_CACHE.move_to_end(path)
+            return Response(hit[2],mimetype=hit[1],headers={"Cache-Control":"public, max-age=86400"})
+    if not _POSTER_SLOTS.acquire(timeout=2): abort(503)
+    try:
+        with requests.get(SOURCE+path,headers={"User-Agent":"Mozilla/5.0","Accept":"image/jpeg,image/png,image/webp"},timeout=(3,5),allow_redirects=False,stream=True) as resp:
+            kind=resp.headers.get("Content-Type","").split(";")[0].lower()
+            if resp.status_code!=200 or kind not in ("image/jpeg","image/png","image/webp"): abort(502)
+            raw=bytearray()
+            for chunk in resp.iter_content(32768):
+                raw.extend(chunk)
+                if len(raw)>1024*1024: abort(502)
+            body=bytes(raw)
+            if not body: abort(502)
+        if len(body)<=256*1024:
+            with _LOCK:
+                _POSTER_CACHE[path]=(now,kind,body)
+                _POSTER_CACHE.move_to_end(path)
+                while len(_POSTER_CACHE)>64: _POSTER_CACHE.popitem(last=False)
+        return Response(body,mimetype=kind,headers={"Cache-Control":"public, max-age=86400"})
+    except requests.RequestException:
+        app.logger.warning("Poster fetch failed: %s",path)
+        abort(502)
+    finally:
+        _POSTER_SLOTS.release()
 
 def fetch_html(url,params=None):
     if urlsplit(url).scheme!="https" or urlsplit(url).netloc!=urlsplit(SOURCE).netloc:
@@ -237,7 +280,8 @@ def live_detail(ident):
     try:
         soup=fetch_html(link)
         title=text_value(soup.select_one("h1")) or title
-        poster=image_url(soup.select_one(".poster img"),link)
+        detail_poster=image_url(soup.select_one(".poster img, img[itemprop=image]"),link)
+        if "/poster/" in detail_poster: poster=detail_poster
         description=text_value(soup.select_one('div.body[itemprop="description"]'),1500) or "Описание отсутствует"
         genres=[]
         for info in soup.select("div.info_item",limit=50):
@@ -341,7 +385,7 @@ def render_results(q, rows, base):
         for n,row in enumerate(visible[offset:offset+per]):
             tile=dict(row)
             layout=f"{1+(n%cols)*3},{(n//cols)*4},3,4"
-            tile.update(type="separate",layout=layout,color="#202d3f",imageFiller="fit",imageOverlay=0,imagePreload=False,round=True)
+            tile.update(type="separate",layout=layout,color="#202d3f",imageFiller="fit",imageOverlay=0,imagePreload=True,round=True)
             tiles.append(tile)
         if not visible:
             tiles.append({"type":"default","layout":"2,2,12,3","headline":"Нет совпадений","text":"Измените фильтры","action":action(year="",rating="",country="")})
