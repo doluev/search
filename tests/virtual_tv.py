@@ -115,9 +115,45 @@ with tempfile.TemporaryDirectory() as d:
                 print(f"MSX RENDER {width} {name}: PASS",flush=True)
             try:
                 capture("appearance","/ui/settings.json","Включить скругления MSX")
-                page.get_by_text("Включить скругления MSX",exact=True).first.click(timeout=10000)
-                page.wait_for_timeout(600)
+                # The official browser emulator has a remote overlay which
+                # intercepts pointer events. Exercise the TV keyboard path.
+                before=page.evaluate("""() => Object.fromEntries(Object.entries(localStorage))""")
+                for _ in range(3):
+                    page.keyboard.press("ArrowDown")
+                    page.wait_for_timeout(200)
+                page.screenshot(path=str(out/f"{width}-rounded-selected.png"))
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(1000)
+                page.screenshot(path=str(out/f"{width}-rounded-result.png"))
+                after=page.evaluate("""() => Object.fromEntries(Object.entries(localStorage))""")
+                # Do not log account credentials or the full localStorage.
+                def rounded_values(store):
+                    result=[]
+                    def visit(obj):
+                        if isinstance(obj,dict):
+                            for k,val in obj.items():
+                                if "roundedstyle" in k.lower().replace("_",""):
+                                    result.append(val)
+                                elif isinstance(val,(dict,list)):
+                                    visit(val)
+                        elif isinstance(obj,list):
+                            for val in obj:
+                                visit(val)
+                    for k,val in store.items():
+                        if "roundedstyle" in k.lower().replace("_",""):
+                            result.append(val)
+                        try:
+                            visit(json.loads(val))
+                        except (ValueError,TypeError):
+                            pass
+                    return result
+                print("ROUNDED BEFORE",rounded_values(before),"AFTER",rounded_values(after),flush=True)
+                # Record actual rendered radii rather than merely the JSON flag.
+
                 capture("home","/home.json",titles[0])
+                radii=page.evaluate("""() => Array.from(document.querySelectorAll('[class*="content-item"]')).filter(e=>e.getBoundingClientRect().width>40 && e.getBoundingClientRect().height>40).map(e=>({cls:e.className,radius:getComputedStyle(e).borderTopLeftRadius})).filter(x=>parseFloat(x.radius)>0).slice(0,20)""")
+                (out/f"{width}-rounded-check.json").write_text(json.dumps({"before":rounded_values(before),"after":rounded_values(after),"radii":radii},ensure_ascii=False),encoding="utf-8")
+                print("ROUNDED RENDER",json.dumps(radii),flush=True)
                 page.keyboard.press("ArrowRight")
                 page.wait_for_timeout(600)
                 page.screenshot(path=str(out/f"{width}-home-focus.png"))
