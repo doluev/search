@@ -1,0 +1,83 @@
+name: Live source compatibility check
+on:
+  push:
+    branches: [msx-hls-live-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install flask requests beautifulsoup4 playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Check existing parser against a real classic-film page
+        run: |
+          mkdir -p live-check
+          python - <<'PY'
+          import os, json, html, contextlib, time
+          from pathlib import Path
+          import requests
+          from bs4 import BeautifulSoup
+          from playwright.sync_api import sync_playwright
+          url='https://www.kinovod.xyz/film/325341-nosferatu-simfoniya-uzhasa'
+          os.environ.update(CACHE_DB='/tmp/live-check.sqlite',BASE_URL='https://msx-fixture.invalid',MSX_API_TOKEN='',TMDB_READ_TOKEN='')
+          import server
+          out=Path('live-check')
+          report={'source':'www.kinovod.xyz','title':'Nosferatu (1922)','test':'Original parser; passive page load; no player clicks or video playback'}
+          try:
+              r=requests.get(url,headers={'User-Agent':'Mozilla/5.0'},timeout=(5,15))
+              report['metadata_http_status']=r.status_code
+              soup=BeautifulSoup(r.text,'html.parser')
+              h=soup.select_one('h1')
+              report['metadata_title']=h.get_text(strip=True) if h else '(not found)'
+          except requests.RequestException as e:
+              report['metadata_error']=type(e).__name__
+          mid=server.cache_movie(url)
+          started=time.monotonic()
+          server.scrape_movie_async(url,mid)
+          entry=server.cache_get(mid)
+          report['original_parser_status']=entry['status']
+          # Check runner-only sandbox limitation separately, not a production change.
+          if entry['status']!='completed':
+              @contextlib.contextmanager
+              def fixture_playwright():
+                  with sync_playwright() as p:
+                      class Chromium:
+                          def launch(self,**kw):
+                              kw['chromium_sandbox']=False
+                              return p.chromium.launch(**kw)
+                      class Browser:
+                          chromium=Chromium()
+                      yield Browser()
+              server.sync_playwright=fixture_playwright
+              server.scrape_movie_async(url,mid)
+              entry=server.cache_get(mid)
+              report['runner_retry_status']=entry['status']
+          report['hls_candidates']=len((entry.get('data') or {}).get('links') or [])
+          report['elapsed_seconds']=round(time.monotonic()-started,1)
+          if entry['status']=='completed':
+              response=server.app.test_client().get('/video.json?id='+str(mid))
+              report['video_json_http_status']=response.status_code
+              report['msx_items']=len((response.json or {}).get('items',[]))
+          report['playback']='Not tested; no stream addresses retained in report'
+          (out/'result.json').write_text(json.dumps(report,indent=2,ensure_ascii=False))
+          print(json.dumps(report,ensure_ascii=False),flush=True)
+          with sync_playwright() as p:
+              browser=p.chromium.launch(headless=True)
+              page=browser.new_page(viewport={'width':1600,'height':900})
+              rows=''.join('<tr><th>'+html.escape(str(k).replace('_',' ').title())+'</th><td>'+html.escape(str(v))+'</td></tr>' for k,v in report.items())
+              page.set_content('<meta charset=utf-8><style>body{background:#101b28;color:#eaf1fa;font:23px Arial;padding:44px}h1{font-size:38px;margin:0 0 16px}p{color:#b8cbdc}table{border-collapse:collapse;width:100%;background:#1a2939}th,td{text-align:left;padding:13px 20px;border-bottom:1px solid #3c5166}th{width:36%;color:#aac9df}td{word-break:break-word}</style><h1>Media Center — live source check</h1><p>vps-v2 · actual server.py · GitHub Actions · 2026-12-13</p><table>'+rows+'</table>')
+              page.screenshot(path=str(out/'live-parser-result.png'),full_page=True)
+              browser.close()
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: live-source-check
+          path: live-check/
+          retention-days: 7
