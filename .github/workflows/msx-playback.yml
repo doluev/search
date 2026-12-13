@@ -1,0 +1,144 @@
+name: Official MSX HLS playback test
+on:
+  push:
+    branches: [msx-authorized-playback-test]
+permissions:
+  contents: read
+jobs:
+  playback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install flask requests beautifulsoup4 playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Play a published open-film HLS stream in official MSX
+        run: |
+          mkdir -p playback-results
+          python - <<'PY'
+          import os, json, time, threading, contextlib, copy
+          from pathlib import Path
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from urllib.parse import urlsplit, urlencode
+          from playwright.sync_api import sync_playwright
+          import requests
+          out=Path('playback-results')
+          stream='https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8'
+          result={'film':'Big Buck Bunny (2008)', 'source':'Mux official public HLS test stream', 'license':'CC BY 3.0', 'client':'https://msx.benzac.de/', 'tests':{}}
+          def save():
+              (out/'result.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+              print(json.dumps(result,ensure_ascii=False),flush=True)
+          class Fixture(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body=('<html><title>Big Buck Bunny</title><video src="'+stream+'"></video></html>').encode()
+                  self.send_response(200)
+                  self.send_header('Content-Type','text/html')
+                  self.send_header('Content-Length',str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def log_message(self,*args): pass
+          http=ThreadingHTTPServer(('127.0.0.1',0),Fixture)
+          threading.Thread(target=http.serve_forever,daemon=True).start()
+          url=f'http://127.0.0.1:{http.server_port}/movie'
+          os.environ.update(CACHE_DB='/tmp/msx-playback-test.sqlite',BASE_URL='https://msx-fixture.invalid',MSX_API_TOKEN='',TMDB_READ_TOKEN='')
+          import server
+          mid=server.cache_movie(url)
+          response=requests.get(stream,timeout=15)
+          result['manifest_http_status']=response.status_code
+          result['manifest_valid']=response.text.startswith('#EXTM3U')
+          assert response.status_code==200 and result['manifest_valid']
+          server.scrape_movie_async(url,mid)
+          row=server.cache_get(mid)
+          result['stock_sandbox_status']=row['status']
+          if row['status']!='completed':
+              @contextlib.contextmanager
+              def fixture_playwright():
+                  with sync_playwright() as p:
+                      class Chromium:
+                          def launch(self,**kw):
+                              kw['chromium_sandbox']=False
+                              return p.chromium.launch(**kw)
+                      class Browser:
+                          chromium=Chromium()
+                      yield Browser()
+              server.sync_playwright=fixture_playwright
+              server.scrape_movie_async(url,mid)
+              row=server.cache_get(mid)
+          result['parser_status']=row['status']
+          result['parser_has_exact_published_url']=stream in (row.get('data') or {}).get('links',[])
+          save()
+          assert result['parser_has_exact_published_url'],row
+          client=server.app.test_client()
+          response=client.get('/video.json?id='+str(mid))
+          assert response.status_code==200
+          payload=response.json
+          assert any(x['action']=='video:'+stream for x in payload['items'])
+          result['video_json_http_status']=response.status_code
+          save()
+          def media_state(page):
+              states=[]
+              for frame in page.frames:
+                  try:
+                      states.extend(frame.evaluate("""() => [...document.querySelectorAll('video')].map(v=>({time:v.currentTime, duration:Number.isFinite(v.duration)?v.duration:null,width:v.videoWidth,height:v.videoHeight,paused:v.paused,ready:v.readyState,error:v.error?v.error.code:null}))"""))
+                  except Exception: pass
+              return states
+          with sync_playwright() as p:
+              browser=p.chromium.launch(headless=True)
+              for mode in ('direct','official-hls-plugin'):
+                  record={'mode':mode,'played':False}
+                  result['tests'][mode]=record
+                  ctx=browser.new_context(viewport={'width':1920,'height':1080},device_scale_factor=1)
+                  data=copy.deepcopy(payload)
+                  if mode=='official-hls-plugin':
+                      for item in data['items']:
+                          item['action']='video:plugin:https://msx.benzac.de/plugins/hls.html?'+urlencode({'url':stream})
+                  def route_request(route):
+                      route.fulfill(status=200,content_type='application/json',headers={'Access-Control-Allow-Origin':'*'},body=json.dumps(data,ensure_ascii=False))
+                  ctx.route('https://msx-fixture.invalid/**',route_request)
+                  page=ctx.new_page()
+                  console=[]
+                  page.on('pageerror',lambda e:console.append(str(e)[:250]))
+                  try:
+                      page.goto('https://msx.benzac.de/?'+urlencode({'start':f'content:https://msx-fixture.invalid/video.json?id={mid}','animate':0}),wait_until='domcontentloaded',timeout=45000)
+                      page.wait_for_function("document.body.innerText.toLowerCase().includes('качество')",timeout=30000)
+                      page.wait_for_timeout(1000)
+                      page.screenshot(path=str(out/(mode+'-menu.png')))
+                      page.keyboard.press('Enter')
+                      deadline=time.monotonic()+35
+                      first=None
+                      while time.monotonic()<deadline:
+                          page.wait_for_timeout(500)
+                          states=media_state(page)
+                          active=[s for s in states if s['width']>0 and s['time']>2 and not s['paused']]
+                          if active:
+                              first=max(active,key=lambda s:s['time'])
+                              break
+                      record['first_state']=first
+                      if first:
+                          page.wait_for_timeout(3500)
+                          later=media_state(page)
+                          record['later_states']=later
+                          record['played']=any(s['width']>0 and s['time']>first['time']+1 and not s['paused'] for s in later)
+                      record['final_states']=media_state(page)
+                      page.screenshot(path=str(out/(mode+('-playing.png' if record['played'] else '-diagnostic.png'))))
+                  except Exception as e:
+                      record['exception']=type(e).__name__
+                      page.screenshot(path=str(out/(mode+'-diagnostic.png')))
+                  finally:
+                      record['page_errors']=console[:8]
+                      ctx.close()
+                      save()
+                  if record['played']: break
+              browser.close()
+          http.shutdown()
+          assert any(r['played'] for r in result['tests'].values()),'MSX playback not confirmed'
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: msx-playback-screenshots
+          path: playback-results/
+          retention-days: 7
