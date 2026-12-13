@@ -53,7 +53,7 @@ last_cleanup = {}
 metrics_lock = threading.Lock()
 started_at = time.monotonic()
 metrics = {"requests": 0, "http_2xx": 0, "http_3xx": 0, "http_4xx": 0, "http_5xx": 0}
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 UI_BUILD = "V9"
 API_TOKEN = os.environ.get("MSX_API_TOKEN", "")
 BASE_URL = os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "http://127.0.0.1:5000"
@@ -378,11 +378,11 @@ def require_token():
                 return jsonify({"error": "Too many requests"}), 429, {"Retry-After": "60"}
             window.append(now)
 
-def retry_panel(movie_id, message):
+def retry_panel(movie_id, message, retry=False):
     return jsonify({"type": "list", "headline": message,
                     "template": {"type": "button", "layout": "0,0,6,1", "color": "msx-glass"},
                     "items": [
-        {"title": "Повторить", "action": "panel:" + action_url("/video.json", id=movie_id)}
+        {"title": "Повторить", "action": "panel:" + action_url("/video.json", id=movie_id, **({"retry": 1} if retry else {}))}
     ]})
 
 @app.route("/msx-test.json")
@@ -740,6 +740,8 @@ def scrape_movie_async(url, movie_id):
     
     m3u8_requests = []
     title = "Фильм"
+    stage = "browser_launch"
+    diagnostic = {"http_status": None, "page_errors": 0, "failed_requests": 0, "load_timeout": False}
 
     try:
         with sync_playwright() as p:
@@ -751,7 +753,14 @@ def scrape_movie_async(url, movie_id):
                     '--disable-gpu'
                 ]
             )
+            stage = "browser_page"
             page = browser.new_page()
+            def count_page_error(_error):
+                diagnostic["page_errors"] += 1
+            def count_request_failure(_request):
+                diagnostic["failed_requests"] += 1
+            page.on("pageerror", count_page_error)
+            page.on("requestfailed", count_request_failure)
 
             # Перехват сетевых запросов
             def handle_request(request):
@@ -761,11 +770,20 @@ def scrape_movie_async(url, movie_id):
 
             page.on("request", handle_request)
 
-            page.goto(url, timeout=30000, wait_until="domcontentloaded")
+            stage = "navigation"
+            response = page.goto(url, timeout=30000, wait_until="domcontentloaded")
+            diagnostic["http_status"] = response.status if response is not None else None
+            if response is None or response.status >= 400:
+                set_status(movie_id, "failed", {"reason": "page_http_error", "diagnostic": diagnostic})
+                browser.close()
+                return
+            stage = "page_load"
             try:
                 page.wait_for_load_state("load", timeout=8000)
             except PlaywrightTimeout:
+                diagnostic["load_timeout"] = True
                 logger.info("Page load timeout; continuing with available DOM")
+            stage = "page_inspection"
 
             # Проверка DOM <video src>
             video_tags = page.query_selector_all("video[src]")
@@ -785,12 +803,13 @@ def scrape_movie_async(url, movie_id):
             set_status(movie_id, "completed", {"title": title, "links": unique_links})
             logger.info(f"[ASYNC-PARSING] Парсинг {movie_id} завершен успешно: {len(unique_links)} ссылок")
         else:
-            set_status(movie_id, "failed")
-            logger.warning(f"[ASYNC-PARSING] Парсинг {movie_id} завершен, но ссылки не найдены")
+            set_status(movie_id, "failed", {"reason": "no_hls_detected", "diagnostic": diagnostic})
+            logger.warning("No HLS detected for job %s: %s", movie_id, diagnostic)
             
     except Exception as e:
-        logger.warning("Background job %s failed: %s", movie_id, type(e).__name__)
-        set_status(movie_id, "failed")
+        logger.warning("Background job %s failed at %s: %s", movie_id, stage, type(e).__name__)
+        reason = "browser_launch_failed" if stage == "browser_launch" else "navigation_failed" if stage == "navigation" else "browser_processing_failed"
+        set_status(movie_id, "failed", {"reason": reason, "exception_type": type(e).__name__, "diagnostic": diagnostic})
 
 def start_async_parsing(url, movie_id):
     with job_lock:
@@ -1205,7 +1224,7 @@ def search_film_details(item_id):
 
     link = entry["url"]
     if entry["detail_data"] is not None and entry["detail_data"].get("_series_revision") == 2:
-        if entry["detail_data"].get("_series") is None and entry["status"] != "completed":
+        if entry["detail_data"].get("_series") is None and entry["status"] is None:
             start_async_parsing(link, item_id)
         return detail_response(entry["detail_data"], item_id)
 
@@ -1294,7 +1313,7 @@ def search_film_details(item_id):
         response["_series"] = series
     response["_series_revision"] = 2
     save_details(item_id, response)
-    if series is None and entry["status"] != "completed":
+    if series is None and entry["status"] is None:
         start_async_parsing(link, item_id)
     return detail_response(response, item_id)
 
@@ -1376,6 +1395,10 @@ def video_handler():
     if (parse_status.get("detail_data") or {}).get("_series") is not None:
         return series_seasons(item_id)
 
+    if parse_status["status"] == "failed" and request.args.get("retry") != "1":
+        reason = (parse_status.get("data") or {}).get("reason")
+        messages = {"browser_launch_failed": "Не удалось запустить браузер", "navigation_failed": "Не удалось открыть страницу", "page_http_error": "Источник вернул ошибку HTTP", "no_hls_detected": "HLS не обнаружен при загрузке страницы", "browser_processing_failed": "Ошибка обработки в браузере"}
+        return retry_panel(item_id, messages.get(reason, "Не удалось подготовить видео"), retry=True)
     if parse_status["status"] != "completed":
         start_async_parsing(parse_status["url"], item_id)
         return retry_panel(item_id, "Подготовка видео или ожидание очереди. Повторите через несколько секунд")
