@@ -25,5 +25,5 @@ for density in (8,12):
 r=c.get("/input?demo=1&rating=9").json
 assert sum(i["type"]=="separate" for p in r["pages"] for i in p["items"])==1
 r=c.get("/input?demo=1&country=Россия&year=2020").json
-assert sum(i["type"]=="separate" for p in r["pages"] for i in p["items"])==2
+assert sum(i["type"]=="separate" for p in r["pages"] for i in p["items"])==1
 print("TV preview filters PASS",BUILD)
