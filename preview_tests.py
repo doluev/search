@@ -49,3 +49,22 @@ with patch.object(preview_server,"fetch_html",return_value=fixture):
     assert "Киновод" in c.get("/catalog.json").json["headline"]
     assert c.get("/preview/home.json").json["pages"][0]["items"][4]["headline"]=="Film 0"
 print("Primary catalog fixture PASS",BUILD)
+
+# Regression: exercise the exact production HTTP-to-HTML path, not a pre-parsed soup.
+from unittest.mock import MagicMock
+response=MagicMock()
+response.status_code=200
+response.iter_content.return_value=iter(["<html><title>Кино</title></html>".encode("utf-8")])
+response.__enter__.return_value=response
+with patch.object(preview_server.requests,"get",return_value=response):
+    assert preview_server.fetch_html(preview_server.SOURCE+"/").title.string=="Кино"
+
+# Upstream errors must return MSX JSON instead of an HTTP 500.
+with patch.object(preview_server,"home_rows",return_value=[]):
+    boot=c.get("/preview/home.json")
+    assert boot.status_code==200 and boot.json["pages"][0]["items"][4]["headline"]=="Открыть каталог"
+with patch.object(preview_server,"source_rows",side_effect=TypeError("simulated parser error")):
+    for path in ("/catalog.json","/input?input=broken"):
+        result=c.get(path)
+        assert result.status_code==200 and result.json["pages"][0]["items"]
+print("HTTP parser and boot regression PASS",BUILD)
