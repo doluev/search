@@ -13,8 +13,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install flask requests beautifulsoup4 playwright
+      - run: pip install flask requests beautifulsoup4 playwright imageio-ffmpeg
       - run: python -m playwright install --with-deps chromium
+      - name: Locate FFmpeg test binary
+        run: |
+          ln -sf "$(python -c 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())')" "$RUNNER_TEMP/ffmpeg"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Test existing HLS handler on generated local video
         run: |
           mkdir -p hls-results /tmp/hls-fixture
