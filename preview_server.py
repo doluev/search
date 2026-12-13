@@ -17,6 +17,8 @@ app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
+VERSION = "2.1.1"
+BUILD = "V8.1"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -33,12 +35,12 @@ def headers(response):
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", mode="tv-preview", catalog="live-metadata", ui="8-12-filters")
+    return jsonify(status="ok", mode="tv-preview", catalog="live-metadata", ui="visible-filters", version=VERSION, build=BUILD)
 
 @app.get("/")
 @app.get("/msx/start.json")
 def start():
-    return jsonify(name="Media Center Demo", version="2.1.0", parameter="content:" + BASE + "/preview/home.json")
+    return jsonify(name="Media Center "+BUILD, version=VERSION, parameter="content:" + BASE + "/preview/home.json?v="+VERSION)
 
 @app.get("/preview/<name>")
 def preview(name):
@@ -49,7 +51,10 @@ def preview(name):
     data = read_json(name)
     if name == "library.json":
         return render_results("Демонстрационный каталог", demo_rows(), {"demo":"1"})
+    if name == "settings.json":
+        data["headline"]="Настройки • "+BUILD+" / "+VERSION
     if name == "home.json":
+        data["headline"]="Media Center • DEMO • "+BUILD
         for i, lang in enumerate(("ru", "en")):
             data["pages"][0]["items"][i]["action"] = ("content:request:interaction:" + BASE + "/input?input={INPUT}|default|" + lang + "|Поиск фильма||||Введите название@https://msx.benzac.de/interaction/input.html")
     return jsonify(data)
@@ -227,7 +232,7 @@ def render_results(q, rows, base):
     if sort!="relevance":
         selected=sorted(selected,key=lambda r:year_number(r.get("_year","")) if sort=="year" else number(r.get("_rating","")),reverse=True)
     visible=[{k:v for k,v in r.items() if not k.startswith("_")} for r in selected]
-    # Explicit native options panel; also provide an accessible header page.
+    # Explicit visible sidebar on every page, no remote Menu dependency.
     def button(title,**change):
         return {"title":title,"action":action(**change)}
     opts=[button("Сбросить фильтры",year="",rating="",country="",sort="relevance"),
@@ -240,5 +245,40 @@ def render_results(q, rows, base):
     opts += [button("Страна: "+safe_text(x)+(" ✓" if x==country else ""),country=x) for x in options[:30]]
     if not options:
         opts.append({"title":"Страны не указаны в результатах источника"})
-    summary=" • ".join(x for x in [safe_text(q),str(len(selected)),year,("★ "+rating+"+") if rating else "",safe_text(country)] if x)
-    return jsonify({"type":"pages","headline":summary,"background":BASE+"/preview/art-0-wide.svg","template":{"type":"separate","layout":"0,0,"+("3,3" if density=="8" else "2,3"),"color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":visible or [{"title":"Нет совпадений","action":action(year="",rating="",country="")}],"options":{"type":"list","caption":"Фильтры / Menu","headline":"Фильтры и вид","template":{"type":"button","layout":"0,0,8,1","color":"msx-glass"},"items":opts}})
+    summary=" • ".join(x for x in [safe_text(q),str(len(selected)),year,("★ "+rating+"+") if rating else "",safe_text(country),BUILD] if x)
+    section=request.args.get("section","all")
+    if request.args.get("view")=="filters":
+        groups={"year":"Год:","rating":"Рейтинг:","country":"Страна:"}
+        shown=opts
+        if section in groups:
+            shown=[o for o in opts if o["title"].startswith(groups[section]) or o["title"].startswith("Страны не")]
+        elif section=="density":
+            shown=[o for o in opts if o["title"].startswith(("8 карточек","12 карточек"))]
+        elif section=="sort":
+            shown=[o for o in opts if o["title"].startswith("По ")]
+        shown=[{"title":"← К результатам","action":action()}]+shown
+        return jsonify({"type":"list","headline":"Фильтры • "+BUILD,"background":BASE+"/preview/art-0-wide.svg","template":{"type":"button","layout":"0,0,6,1","color":"msx-glass","round":2},"items":shown})
+    def side(y,label,section=None,**change):
+        dest=action(view="filters",section=section) if section else action(**change)
+        return {"type":"button","layout":f"0,{y},4,1","title":label,"color":"#24354a","round":2,"action":dest}
+    sidebar=[side(0,"Фильтры","all"),side(1,"Год: "+(year or "любой"),"year"),
+             side(2,"Рейтинг: "+(rating+"+" if rating else "любой"),"rating"),
+             side(3,"Страна: "+(safe_text(country) or "любая"),"country"),
+             side(4,"Сортировка","sort"),side(5,density+" карточек","density"),
+             side(6,"Сбросить",year="",rating="",country="",sort="relevance"),
+             side(7,"Главное меню")]
+    sidebar[-1]["action"]="content:"+BASE+"/preview/home.json?v="+VERSION
+    per=int(density)
+    cols=per//2
+    w=12//cols
+    pages=[]
+    for offset in range(0,max(1,len(visible)),per):
+        tiles=[dict(x) for x in sidebar]
+        for n,row in enumerate(visible[offset:offset+per]):
+            tile=dict(row)
+            tile.update(type="separate",layout=f"{4+(n%cols)*w},{1+(n//cols)*3},{w},3",color="#202d3f",imageFiller="fit",imageOverlay=0,imagePreload=False,round=True)
+            tiles.append(tile)
+        if not visible:
+            tiles.append({"type":"default","layout":"4,1,12,3","headline":"Нет совпадений","text":"Измените фильтры","action":action(year="",rating="",country="")})
+        pages.append({"items":tiles})
+    return jsonify({"type":"pages","compress":True,"headline":summary,"background":BASE+"/preview/art-0-wide.svg","pages":pages})
