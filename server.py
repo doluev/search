@@ -1,6 +1,6 @@
 from recommendations import recent_titles, find_backdrop, discover_titles, normalized
 from flask import Flask, request, jsonify, g, has_request_context, send_from_directory, Response
-from series_metadata import parse_series
+from series_metadata import parse_series, tvmaze_metadata
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 import hashlib
@@ -53,7 +53,7 @@ last_cleanup = {}
 metrics_lock = threading.Lock()
 started_at = time.monotonic()
 metrics = {"requests": 0, "http_2xx": 0, "http_3xx": 0, "http_4xx": 0, "http_5xx": 0}
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 UI_BUILD = "V9"
 API_TOKEN = os.environ.get("MSX_API_TOKEN", "")
 BASE_URL = os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "http://127.0.0.1:5000"
@@ -250,6 +250,7 @@ def detail_response(details, item_id):
     # The cache contains metadata only. The visual layout is built on a copy
     # after saving; stored snapshots remain unchanged.
     series = details.pop("_series", None)
+    details.pop("_series_revision", None)
     card = details["pages"][0]["items"][0]
     description=card.get("text","")
     genre=card.get("titleHeader","")
@@ -270,7 +271,7 @@ def detail_response(details, item_id):
     # Space is a documented non-selectable item; description never steals focus.
     safe_description=description.replace("{","(").replace("}",")")
     summary={"type":"space","layout":"4,1,8,3","color":"#132438",
-             "headline":"О фильме","text":"{txt:msx-white:"+safe_description+"}"}
+             "headline":"О сериале" if series is not None else "О фильме","text":"{txt:msx-white:"+safe_description+"}"}
     details["pages"][0]["headline"]=", ".join(part for part in details["pages"][0].get("headline","").split(", ") if part.casefold()!=details["headline"].casefold())
     meta={"type":"space","layout":"4,0,8,1","color":"#132438","headline":genre or "Жанр не указан",
           "title":"{col:#42E4D2}"+rating+"{col}","alignment":"title-right|text-left","centration":"title|text"}
@@ -364,7 +365,7 @@ def require_token():
     g.access_token = token
     if request.endpoint == "diagnostic_status" and not is_admin:
         return jsonify({"error": "Forbidden"}), 403
-    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event", "watchlist_list", "watchlist_detail", "watchlist_add", "watchlist_remove", "new_releases", "new_release_detail", "new_release_save", "resolve_backdrop", "set_ui_theme", "catalog_view"):
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "series_episode_detail", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event", "watchlist_list", "watchlist_detail", "watchlist_add", "watchlist_remove", "new_releases", "new_release_detail", "new_release_save", "resolve_backdrop", "set_ui_theme", "catalog_view"):
         now = time.monotonic()
         with rate_lock:
             for uid, window in list(request_windows.items()):
@@ -1203,7 +1204,7 @@ def search_film_details(item_id):
         return jsonify({"error": "Фильм не найден"}), 404
 
     link = entry["url"]
-    if entry["detail_data"] is not None:
+    if entry["detail_data"] is not None and entry["detail_data"].get("_series_revision") == 2:
         if entry["detail_data"].get("_series") is None and entry["status"] != "completed":
             start_async_parsing(link, item_id)
         return detail_response(entry["detail_data"], item_id)
@@ -1284,9 +1285,14 @@ def search_film_details(item_id):
             }
         ]
     }
-    series = parse_series(soup)
+    series = parse_series(soup, link)
     if series is not None:
+        if not any(season["episodes"] for season in series["seasons"]) and os.environ.get("SERIES_TVMAZE_METADATA", "1") == "1":
+            fallback = tvmaze_metadata(alt_title, year)
+            if fallback is not None:
+                series = fallback
         response["_series"] = series
+    response["_series_revision"] = 2
     save_details(item_id, response)
     if series is None and entry["status"] != "completed":
         start_async_parsing(link, item_id)
@@ -1302,9 +1308,18 @@ def series_seasons(item_id):
     series = details.get("_series") if details else None
     if series is None:
         return jsonify({"error":"Сериал не найден"}),404
-    items = [{"title":f"Сезон {season['number']}","titleFooter":f"Серий в каталоге: {len(season['episodes'])}","action":"content:" + action_url(f"/series/{item_id}/{season['number']}.json")} for season in series["seasons"]]
+    items = []
+    for season in series["seasons"]:
+        label = "Спецвыпуски" if season["number"] == 0 else f"Сезон {season['number']}"
+        count = len(season["episodes"])
+        footer = f"Эпизодов в метаданных: {count}" if count else "Список эпизодов отсутствует"
+        items.append({"title":label,"titleFooter":footer,"action":"content:" + action_url(f"/series/{item_id}/{season['number']}.json")})
     if not items:
-        items = [{"title":"Список сезонов не предоставлен источником"}]
+        declared = series.get("declared_seasons")
+        items = [{"title":f"Заявлено сезонов: {declared}" if declared is not None else "Количество сезонов неизвестно",
+                  "titleFooter":"Источник не предоставил список сезонов"}]
+    if series.get("metadata_source") == "TVmaze":
+        items.append({"title":"Метаданные: TVmaze","titleFooter":"Список эпизодов не означает доступность видео"})
     return series_panel(details["headline"],items)
 
 @app.route("/series/<int:item_id>/<int:season_number>.json")
@@ -1315,8 +1330,35 @@ def series_episodes(item_id, season_number):
     season = next((x for x in series["seasons"] if x["number"] == season_number),None) if series is not None else None
     if season is None:
         return jsonify({"error":"Сезон не найден"}),404
-    items = [{"title":f"Серия {ep['number']}" + (f" — {ep['name']}" if ep["name"] else ""),"titleFooter":ep["description"]} for ep in season["episodes"]]
-    return series_panel(f"Сезон {season_number}", items or [{"title":"Список серий не предоставлен источником"}])
+    items = []
+    for ep in season["episodes"]:
+        name = ep.get("name","").replace("{","(").replace("}",")")
+        items.append({"title":f"Серия {ep['number']}" + (f" — {name}" if name else ""),
+                      "titleFooter":ep.get("airdate",""),
+                      "action":"content:"+action_url(f"/series/{item_id}/{season_number}/{ep['number']}.json")})
+    if not items:
+        items = [{"title":"Список серий не предоставлен источником"}]
+    return series_panel(f"Спецвыпуски" if season_number==0 else f"Сезон {season_number}", items)
+
+@app.route("/series/<int:item_id>/<int:season_number>/<int:episode_number>.json")
+def series_episode_detail(item_id, season_number, episode_number):
+    entry=owned_movie(item_id)
+    details=entry.get("detail_data") if entry else None
+    series=details.get("_series") if details else None
+    season=next((x for x in series["seasons"] if x["number"]==season_number),None) if series is not None else None
+    ep=next((x for x in season["episodes"] if x["number"]==episode_number),None) if season else None
+    if ep is None:
+        return jsonify({"error":"Серия не найдена"}),404
+    title=f"S{season_number:02d}E{episode_number:02d}"
+    name=ep.get("name","").replace("{","(").replace("}",")")
+    description=ep.get("description","").replace("{","(").replace("}",")")
+    items=[{"title":title + (" — "+name if name else ""),"titleFooter":ep.get("airdate","")},
+           {"title":description or "Описание эпизода отсутствует"},
+           {"title":"Видеопоток для эпизода не настроен"},
+           {"title":"К списку серий","action":"content:"+action_url(f"/series/{item_id}/{season_number}.json")}]
+    if series.get("metadata_source")=="TVmaze":
+        items.append({"title":"Метаданные: TVmaze"})
+    return series_panel(details["headline"],items)
 
 # --- /video.json: отдаём ссылки на видео ---
 @app.route("/video.json")
