@@ -1,10 +1,13 @@
 from preview_server import app, VERSION, BUILD
 from urllib.parse import urlsplit
+from unittest.mock import patch
+from bs4 import BeautifulSoup
+import preview_server
 c=app.test_client()
 assert c.get("/health").json["build"]==BUILD
-assert BUILD in c.get("/preview/home.json").json["headline"]
+assert BUILD in c.get("/preview/home.json?hero=new").json["headline"]
 assert c.get("/msx/start.json").json["version"]==VERSION
-for path in ("/input?demo=1", "/input?demo=1&density=8", "/input?demo=1&density=12", "/catalog.json", "/preview/library.json"):
+for path in ("/input?demo=1", "/input?demo=1&density=8", "/input?demo=1&density=12", "/preview/library.json"):
     r=c.get(path).json
     assert r["compress"] is True
     assert BUILD in r["headline"]
@@ -36,4 +39,13 @@ for mode,label in (("continue","ПРОДОЛЖИТЬ ПРОСМОТР"),("watchl
     home=c.get("/preview/home.json?hero="+mode).json["pages"][0]["items"]
     assert home[3]["label"]=="Каталог"
     assert home[4]["titleHeader"]==label
-assert "Каталог" in c.get("/catalog.json").json["headline"]
+fixture=BeautifulSoup("<ul class='items'>"+ "".join(f"<li class='item'><div class='title'><a href='/film/{i}'>Film {i}</a></div><div class='year'>2025</div><div class='rating'>8</div><div class='country'>Россия</div></li>" for i in range(12))+"</ul>","html.parser")
+with patch.object(preview_server,"fetch_html",return_value=fixture):
+    for path in ("/catalog.json","/catalog.json?section_name=new","/input?input=Film"):
+        result=c.get(path).json
+        assert sum(i["type"]=="separate" for i in result["pages"][0]["items"])==10
+        assert sum(i["type"]=="separate" for i in result["pages"][1]["items"])==2
+        assert any(i.get("title","").startswith("Film ") for i in result["pages"][0]["items"])
+    assert "Киновод" in c.get("/catalog.json").json["headline"]
+    assert c.get("/preview/home.json").json["pages"][0]["items"][4]["headline"]=="Film 0"
+print("Primary catalog fixture PASS",BUILD)
