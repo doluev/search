@@ -171,7 +171,7 @@ def focus_style(items):
     for n,item in enumerate(items):
         if item.get("action"):
             item["id"] = "ui-" + str(n)
-        if item.get("type") == "control" or item.get("type")=="default" and item.get("label") and item.get("image","").startswith(BASE_URL.rstrip("/")+"/ui/icon/"):
+        if item.get("type") == "control" or item.get("type")=="default" and item.get("headline") and item.get("image","").startswith(BASE_URL.rstrip("/")+"/ui/icon/"):
             controls.append(item)
     for selected in items:
         if not selected.get("id"):
@@ -180,8 +180,10 @@ def focus_style(items):
         for item in controls:
             active = item is selected
             icon = item["image"].rsplit("/",1)[1].removesuffix(".svg")
+            field="label" if item["type"]=="control" else "headline"
+            label=item[field]
             updates.append({"action":"update:content:"+item["id"],"data":{
-                "label":("{col:#42E4D2}"+item["label"]+"{col}") if active else item["label"],
+                field:("{col:#42E4D2}"+label+"{col}") if active else label,
                 "image":icon_url(icon,active),
                 "color":"#183F47" if active else item["color"]}})
         if updates:
@@ -201,7 +203,7 @@ def detail_response(details, item_id):
     # Large portrait poster, independent description and a full-width primary CTA.
     card.update({"type":"default","layout":"0,0,4,6","imageFiller":"fit",
                  "imageOverlay":0,"color":"#101c2c","action":action,"text":"",
-                 "headline":"","titleHeader":"","titleFooter":year})
+                 "headline":"","titleHeader":"","title":"","titleFooter":""})
     card.pop("imageWidth",None)
     items=[card]
     if API_TOKEN:
@@ -211,14 +213,16 @@ def detail_response(details, item_id):
         ])
     # Space is a documented non-selectable item; description never steals focus.
     safe_description=description.replace("{","(").replace("}",")")
-    summary={"type":"space","layout":"4,0,8,4","color":"#132438",
-             "headline":genre or "О фильме","text":"{txt:msx-white:"+safe_description+"}",
-             "title":rating,"titleFooter":year}
-    items.append(summary)
-    play={"type":"default","layout":"4,5,8,1","label":"Сезоны и серии" if series is not None else "Смотреть",
+    summary={"type":"space","layout":"4,1,8,3","color":"#132438",
+             "headline":"О фильме","text":"{txt:msx-white:"+safe_description+"}"}
+    details["pages"][0]["headline"]=", ".join(part for part in details["pages"][0].get("headline","").split(", ") if part.casefold()!=details["headline"].casefold())
+    meta={"type":"space","layout":"4,0,8,1","color":"#132438","headline":genre or "Жанр не указан",
+          "title":"{col:#42E4D2}"+rating+"{col}","alignment":"title-right|text-left","centration":"title|text"}
+    items.extend([summary,meta])
+    play={"type":"default","layout":"4,5,8,1",
           "headline":"Сезоны и серии" if series is not None else "Смотреть",
           "image":icon_url("play-circle"),"imageWidth":1,"imageFiller":"fit",
-          "color":"#146c69","wrapperColor":"#146c69","focus":True,"action":action}
+          "centration":"text","alignment":"text-center","color":"#146c69","wrapperColor":"#146c69","focus":True,"action":action}
     items.append(play)
     details["pages"][0]["items"]=focus_style(items)
     details["background"]=ui_backdrop_url()
@@ -380,7 +384,7 @@ def favorites_list():
     for fid, raw in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/favorites/{fid}.json")})
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Моё избранное","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Избранное пока пусто"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Моё избранное","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Избранное пока пусто"}]})
 
 @app.route("/favorites/<int:favorite_id>.json")
 def favorite_detail(favorite_id):
@@ -441,7 +445,7 @@ def watchlist_list():
     for fid, raw in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/watchlist/{fid}.json")})
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Список пока пуст"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Список пока пуст"}]})
 
 @app.route("/watchlist/<int:watchlist_id>.json")
 def watchlist_detail(watchlist_id):
@@ -486,7 +490,7 @@ def new_releases():
         logger.warning("Recommendations unavailable: %s", type(exc).__name__)
         return series_panel("Новинки", [{"title":"Источник временно недоступен"}])
     items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"action":"content:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет новинок за выбранный период"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет новинок за выбранный период"}]})
 
 def new_release_record(kind, ident):
     if kind not in ("movie","tv") or not os.getenv("TMDB_READ_TOKEN","").strip():
@@ -584,7 +588,7 @@ def history_list():
         items.append({"title":"История пока пуста"})
     else:
         items.append({"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")})
-    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items})
+    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items})
 
 @app.route("/history/confirm.json")
 def history_confirm():
@@ -918,7 +922,7 @@ def home():
         m = json.loads(recent[0])
         items.append({"type":"default","layout":"0,1,6,4","color":"#172b42",
                       "titleHeader":"ПРОДОЛЖИТЬ ПРОСМОТР","headline":m["title"],
-                      "text":"{txt:msx-white:Продолжите с того места, где остановились.}","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,
+                      "text":"{txt:msx-white:"+((m.get("text") or "Продолжите с того места, где остановились.").replace("{","(").replace("}",")")[:170].rsplit(" ",1)[0]+"…" if len(m.get("text") or "")>170 else (m.get("text") or "Продолжите с того места, где остановились.").replace("{","(").replace("}",")"))+"}","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,
                       "action":"content:" + action_url("/input",input=m["title"])})
     else:
         items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
@@ -968,7 +972,7 @@ def continue_list():
     for (raw,) in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"content:" + action_url("/input",input=meta["title"])})
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,2,4","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет незавершённых просмотров"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет незавершённых просмотров"}]})
 
 @app.route("/preferences.json")
 def preferences():
@@ -1085,16 +1089,17 @@ def input_handler():
             "title": f["title"],
             "image": f["image"],
             "titleFooter": f["titleFooter"],
+            "selection":{"headline":f["title"]},
             "action": "content:" + action_url(f"/search/{f['id']}.json")
         })
 
     response = {
         "type": "pages",
         "background": ui_backdrop_url(),
-        "headline": input_text + (" • По году" if sort=="year" else " • По качеству" if sort=="quality" else ""),
+        "headline": input_text + " • " + str(len(items)) + (" • По году" if sort=="year" else " • По качеству" if sort=="quality" else ""),
         "template": {
             "type": "separate",
-            "layout": "0,0,2,4",
+            "layout": "0,0,3,6",
             "color": "#202d3f",
             "imageFiller": "fit",
             "imageOverlay": 0,

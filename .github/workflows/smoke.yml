@@ -76,7 +76,7 @@ jobs:
               with patch('server.requests.get', return_value=Mock(text='<h1>Sample</h1>')), patch('server.start_async_parsing'):
                   detail = client.get('/search/%d.json' % first_id, query_string={'token':'test-only'})
               assert detail.status_code == 200
-              assert detail.json['pages'][0]['items'][0]['title'] == 'Рейтинг: 7.5'
+              assert any('Рейтинг: 7.5' in i.get('title','') for i in detail.json['pages'][0]['items'])
               print('RATING CACHE FALLBACK: PASS')
               import sqlite3
               old_db = d + '/legacy.sqlite3'
@@ -124,7 +124,7 @@ jobs:
                   movie_id = int(path.split('/search/')[1].split('.')[0])
                   expected = server.cache_get(movie_id)['search_rating']
                   assert expected, 'Expected search rating for selected fixture'
-                  assert card['title'] == 'Рейтинг: ' + expected, (card['title'], expected)
+                  assert any('Рейтинг: ' + expected in i.get('title','') for i in page['items']), expected
                   print('LIVE RATING MATCH:', expected)
                   print('DETAIL:', json.dumps({'title':card['headline'], 'metadata':page['headline'], 'genre':card['titleHeader'], 'rating':card['title'], 'description_length':len(next((i.get('text','') for i in page['items'] if i.get('type')=='space'),'')), 'poster_present':'placeholder' not in card['image']}, ensure_ascii=False))
           PY

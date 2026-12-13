@@ -118,6 +118,9 @@ with tempfile.TemporaryDirectory() as d:
                 page.wait_for_timeout(400)
                 page.screenshot(path=str(out/f"{width}-remote-focus.png"))
                 capture("film",f"/search/{ids[0]}.json","Смотреть")
+                assert page.get_by_text("Смотреть",exact=True).count()==1, "Duplicate play label"
+                if live:
+                    assert page.get_by_text("РЕЙТИНГ:",exact=False).count() <= 1, "Duplicate rating"
                 capture("watchlist","/watchlist.json",titles[1])
                 capture("favorites","/favorites.json",titles[0])
                 if not live:
