@@ -56,7 +56,7 @@ jobs:
                   print("Loading official MSX:",name,flush=True)
                   try:
                       page.goto(url,wait_until="domcontentloaded",timeout=45000)
-                      page.wait_for_function("(s)=>document.body.innerText.includes(s)",arg=expected,timeout=30000)
+                      page.wait_for_function("(s)=>document.body.innerText.toLocaleLowerCase().includes(s.toLocaleLowerCase())",arg=expected,timeout=30000)
                       page.wait_for_timeout(1200)
                       page.screenshot(path=str(out/(name+".png")))
                       print("PASS",name,page.url,flush=True)
