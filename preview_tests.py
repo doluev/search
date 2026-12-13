@@ -116,3 +116,19 @@ with TemporaryDirectory() as temp:
         assert items[-1]["headline"]=="HLS не настроен"
         assert items[0]["action"].startswith("info:")
 print("Configured HLS integration PASS",BUILD)
+
+# Source-neutral discovery with synthetic authorized video HTML.
+with TemporaryDirectory() as temp:
+    config=Path(temp)/"config.json"
+    cfg={"discovery":{"enabled":True,"page_origins":["https://media.test"],"media_origins":["https://media.test"]},"streams":[]}
+    config.write_text(json.dumps(cfg),encoding="utf-8")
+    page="https://media.test/film/1"
+    markup=BeautifulSoup('<video><source src="/public/movie.m3u8" type="application/x-mpegURL"></video>',"html.parser")
+    assert preview_hls.automatic_playback_action(markup,page,config)=="video:https://media.test/public/movie.m3u8"
+    assert preview_hls.automatic_playback_action(markup,"https://other.test/film",config) is None
+    blocked=BeautifulSoup('<video src="https://other.test/movie.m3u8"></video>',"html.parser")
+    assert preview_hls.automatic_playback_action(blocked,page,config) is None
+    cfg["discovery"]["enabled"]=False
+    config.write_text(json.dumps(cfg),encoding="utf-8")
+    assert preview_hls.automatic_playback_action(markup,page,config) is None
+print("Public HLS markup discovery PASS",BUILD)
