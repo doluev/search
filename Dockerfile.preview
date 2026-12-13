@@ -1,0 +1,10 @@
+FROM mcr.microsoft.com/playwright/python:v1.66.0-noble
+WORKDIR /app
+COPY preview-requirements.txt ./
+RUN pip install --no-cache-dir -r preview-requirements.txt playwright==1.66.0
+COPY preview_server.py preview_hls.py preview_hls_config.json preview_browser_smoke.py ./
+COPY preview ./preview
+ENV PYTHONUNBUFFERED=1
+USER pwuser
+RUN python preview_browser_smoke.py
+CMD ["sh", "-c", "exec gunicorn preview_server:app --workers 1 --threads 4 --bind 0.0.0.0:${PORT:-10000}"]
