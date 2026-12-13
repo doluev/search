@@ -1,4 +1,4 @@
-from recommendations import recent_titles
+from recommendations import recent_titles, find_backdrop
 from flask import Flask, request, jsonify, g, has_request_context, send_from_directory, Response
 from series_metadata import parse_series
 from concurrent.futures import ThreadPoolExecutor
@@ -92,6 +92,7 @@ def database():
                         db.execute("CREATE INDEX IF NOT EXISTS devices_owner ON devices(owner_id)")
                         db.execute("CREATE INDEX IF NOT EXISTS devices_expiry ON devices(expires)")
                         db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                        db.execute("CREATE TABLE IF NOT EXISTS ui_preferences (owner_id TEXT PRIMARY KEY, theme TEXT NOT NULL)")
                         db.execute("CREATE INDEX IF NOT EXISTS movies_expiry ON movies(expires)")
                         db.commit()
                         schema_ready.add(path)
@@ -155,15 +156,67 @@ def ui_icon(name):
 
 @app.route("/ui/backdrop.svg")
 def ui_backdrop():
+    if request.args.get("minimal")=="1":
+        return Response('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080"><rect width="100%" height="100%" fill="#101820"/></svg>',mimetype="image/svg+xml",headers={"Cache-Control":"public, max-age=86400"})
     # A local, original atmospheric gradient; no extra remote image request.
     return Response('<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080"><defs><linearGradient id="base" x2="1" y2="1"><stop stop-color="#08111f"/><stop offset="1" stop-color="#101c2c"/></linearGradient><radialGradient id="glow"><stop stop-color="#184d55" stop-opacity=".85"/><stop offset="1" stop-color="#184d55" stop-opacity="0"/></radialGradient></defs><rect width="1920" height="1080" fill="url(#base)"/><ellipse cx="1450" cy="210" rx="840" ry="600" fill="url(#glow)"/></svg>',mimetype="image/svg+xml",headers={"Cache-Control":"public, max-age=86400"})
 
+THEMES={"cinema":"Кинотеатр","signature":"Фирменный","minimal":"Минимализм"}
+
+def ui_theme():
+    if not hasattr(g,"ui_theme"):
+        with database() as db:
+            row=db.execute("SELECT theme FROM ui_preferences WHERE owner_id=?",(g.owner_id,)).fetchone()
+        g.ui_theme=row[0] if row and row[0] in THEMES else "cinema"
+    return g.ui_theme
+
 def ui_backdrop_url():
-    return BASE_URL.rstrip("/") + "/ui/backdrop.svg"
+    return BASE_URL.rstrip("/") + ("/ui/backdrop.svg?minimal=1" if ui_theme()=="minimal" else "/ui/backdrop.svg")
+
+def film_background(title, year="", known=""):
+    if ui_theme()!="cinema":
+        return ui_backdrop_url()
+    if isinstance(known,str) and re.fullmatch(r"https://image\.tmdb\.org/t/p/w1280/[A-Za-z0-9_.-]+",known):
+        return known
+    match=re.search(r"(?:19|20)\d{2}",str(year or ""))
+    if not match or not os.getenv("TMDB_READ_TOKEN","").strip():
+        return ui_backdrop_url()
+    return "resolve:"+action_url("/ui/resolve-backdrop",title=title[:200],year=match.group())
+
+def poster_selection(title,year="",known=""):
+    return {"headline":title,"background":film_background(title,year,known)}
+
+@app.route("/ui/resolve-backdrop",methods=["POST","GET"])
+def resolve_backdrop():
+    title=request.args.get("title","").strip()
+    year=request.args.get("year","")
+    url=ui_backdrop_url()
+    if ui_theme()=="cinema" and 0<len(title)<=200 and re.fullmatch(r"(?:19|20)\d{2}",year):
+        url=find_backdrop(title,year) or url
+    return jsonify({"response":{"status":200,"text":"OK","data":{"url":url}}})
+
+@app.route("/ui/theme",methods=["POST"])
+def set_ui_theme():
+    if not API_TOKEN:
+        return jsonify({"error":"Unavailable"}),403
+    theme=request.args.get("theme","")
+    if theme not in THEMES:
+        return jsonify({"error":"Invalid theme"}),400
+    with database() as db:
+        db.execute("INSERT INTO ui_preferences(owner_id,theme) VALUES (?,?) ON CONFLICT(owner_id) DO UPDATE SET theme=excluded.theme",(g.owner_id,theme))
+    return msx_action("content:"+action_url("/home.json"))
+
+@app.route("/ui/settings.json")
+def ui_settings():
+    if not API_TOKEN:
+        return jsonify({"error":"Unavailable"}),403
+    items=[{"title":label+(" ✓" if mode==ui_theme() else ""),"action":"execute:"+action_url("/ui/theme",theme=mode)} for mode,label in THEMES.items()]
+    items.extend([{"title":"Включить скругления MSX","action":"settings:rounded_style:1"},{"title":"Выключить скругления MSX","action":"settings:rounded_style:0"},{"title":"Назад","action":"content:"+action_url("/preferences.json")}])
+    return series_panel("Оформление",items)
 
 def ui_control(layout,title,icon,action,color="#24354a"):
     return {"type":"control","layout":layout,"label":title,"color":color,
-            "image":icon_url(icon),"imageFiller":"fit","action":action}
+            "image":icon_url(icon),"imageFiller":"fit","round":2,"action":action}
 
 def focus_style(items):
     # MSX selection actions are persistent: reset every other control on focus.
@@ -225,7 +278,8 @@ def detail_response(details, item_id):
           "centration":"text","alignment":"text-center","color":"#146c69","wrapperColor":"#146c69","focus":True,"action":action}
     items.append(play)
     details["pages"][0]["items"]=focus_style(items)
-    details["background"]=ui_backdrop_url()
+    details["background"]=film_background(details["headline"],year)
+    details["transparent"]=False
     return jsonify(details)
 
 
@@ -307,7 +361,7 @@ def require_token():
     g.access_token = token
     if request.endpoint == "diagnostic_status" and not is_admin:
         return jsonify({"error": "Forbidden"}), 403
-    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event", "watchlist_list", "watchlist_detail", "watchlist_add", "watchlist_remove", "new_releases", "new_release_detail", "new_release_save"):
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event", "watchlist_list", "watchlist_detail", "watchlist_add", "watchlist_remove", "new_releases", "new_release_detail", "new_release_save", "resolve_backdrop", "set_ui_theme"):
         now = time.monotonic()
         with rate_lock:
             for uid, window in list(request_windows.items()):
@@ -383,8 +437,8 @@ def favorites_list():
     items = []
     for fid, raw in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/favorites/{fid}.json")})
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Моё избранное","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Избранное пока пусто"}]})
+        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"selection":poster_selection(meta["title"],meta["year"],meta.get("backdrop","")),"action":"content:" + action_url(f"/favorites/{fid}.json")})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Моё избранное","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items or [{"title":"Избранное пока пусто"}]})
 
 @app.route("/favorites/<int:favorite_id>.json")
 def favorite_detail(favorite_id):
@@ -395,7 +449,7 @@ def favorite_detail(favorite_id):
     if not row:
         return jsonify({"error":"Не найдено"}),404
     m = json.loads(row[0])
-    return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":m["subtitle"],"items":[
+    return jsonify({"type":"pages","headline":m["title"],"background":film_background(m["title"],m["year"],m.get("backdrop","")),"pages":[{"headline":m["subtitle"],"items":[
         {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleHeader":m["genres"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
         {"type":"button","layout":"8,0,4,1","title":"Удалить из избранного","action":"execute:" + action_url(f"/favorites/remove/{favorite_id}")},
         {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"content:" + action_url("/input",input=m["title"])}
@@ -444,8 +498,8 @@ def watchlist_list():
     items = []
     for fid, raw in rows:
         meta = json.loads(raw)
-        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"action":"content:" + action_url(f"/watchlist/{fid}.json")})
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Список пока пуст"}]})
+        items.append({"title":meta["title"],"titleFooter":meta["year"],"image":meta["image"],"selection":poster_selection(meta["title"],meta["year"],meta.get("backdrop","")),"action":"content:" + action_url(f"/watchlist/{fid}.json")})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Хочу посмотреть","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items or [{"title":"Список пока пуст"}]})
 
 @app.route("/watchlist/<int:watchlist_id>.json")
 def watchlist_detail(watchlist_id):
@@ -456,7 +510,7 @@ def watchlist_detail(watchlist_id):
     if not row:
         return jsonify({"error":"Не найдено"}),404
     m = json.loads(row[0])
-    return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":m["subtitle"],"items":[
+    return jsonify({"type":"pages","headline":m["title"],"background":film_background(m["title"],m["year"],m.get("backdrop","")),"pages":[{"headline":m["subtitle"],"items":[
         {"type":"default","layout":"0,0,8,6","headline":m["title"],"text":m["text"],"title":m["rating"],"titleHeader":m["genres"],"titleFooter":m["year"],"image":m["image"],"imageWidth":4},
         {"type":"button","layout":"8,0,4,1","title":"Убрать из списка","action":"execute:" + action_url(f"/watchlist/remove/{watchlist_id}")},
         {"type":"button","layout":"8,1,4,1","title":"Найти в каталоге","action":"content:" + action_url("/input",input=m["title"])}
@@ -489,8 +543,8 @@ def new_releases():
     except Exception as exc:
         logger.warning("Recommendations unavailable: %s", type(exc).__name__)
         return series_panel("Новинки", [{"title":"Источник временно недоступен"}])
-    items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"action":"content:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет новинок за выбранный период"}]})
+    items = [{"title":m["title"],"image":m["image"],"titleFooter":m["year"],"selection":poster_selection(m["title"],m["year"],m.get("backdrop","")),"action":"content:" + action_url(f"/new/{kind}/{m['id']}.json")} for m in records]
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Новые фильмы" if kind=="movie" else "Новые сериалы","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items or [{"title":"Нет новинок за выбранный период"}]})
 
 def new_release_record(kind, ident):
     if kind not in ("movie","tv") or not os.getenv("TMDB_READ_TOKEN","").strip():
@@ -512,7 +566,7 @@ def new_release_detail(kind,ident):
     ]
     if API_TOKEN:
         items.append({"type":"button","layout":"8,1,4,1","title":"Хочу посмотреть","action":"execute:" + action_url(f"/new/{kind}/{ident}/save")})
-    return jsonify({"type":"pages","headline":m["title"],"pages":[{"headline":"TMDB • "+m["subtitle"],"items":items}]})
+    return jsonify({"type":"pages","headline":m["title"],"background":film_background(m["title"],m["year"],m.get("backdrop","")),"pages":[{"headline":"TMDB • "+m["subtitle"],"items":items}]})
 
 @app.route("/new/<kind>/<int:ident>/save",methods=["POST"])
 def new_release_save(kind,ident):
@@ -541,7 +595,7 @@ def playback_properties(entry):
     if not API_TOKEN or not details:
         return props
     card = details["pages"][0]["items"][0]
-    meta = {"title": details["headline"], "year": card.get("titleFooter",""), "image": card.get("image","")}
+    meta = {"title": details["headline"], "year": card.get("titleFooter",""), "image": card.get("image",""),"text":card.get("text","")}
     ticket = secrets.token_urlsafe(24)
     now = time.time()
     with database() as db:
@@ -588,7 +642,7 @@ def history_list():
         items.append({"title":"История пока пуста"})
     else:
         items.append({"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")})
-    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items})
+    return jsonify({"type":"list","headline":"История просмотра","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items})
 
 @app.route("/history/confirm.json")
 def history_confirm():
@@ -914,12 +968,14 @@ def home():
     ]
     recent = None
     saved = []
+    home_bg=ui_backdrop_url()
     if API_TOKEN:
         with database() as db:
             recent = db.execute("SELECT metadata FROM watch_history WHERE owner_id=? AND state=1 AND updated>? ORDER BY updated DESC LIMIT 1",(g.owner_id,time.time()-180*86400)).fetchone()
             saved = db.execute("SELECT id,metadata FROM watchlist WHERE owner_id=? ORDER BY added DESC,id DESC LIMIT 3",(g.owner_id,)).fetchall()
     if recent:
         m = json.loads(recent[0])
+        home_bg=film_background(m["title"],m.get("year",""),m.get("backdrop",""))
         items.append({"type":"default","layout":"0,1,6,4","color":"#172b42",
                       "titleHeader":"ПРОДОЛЖИТЬ ПРОСМОТР","headline":m["title"],
                       "text":"{txt:msx-white:"+((m.get("text") or "Продолжите с того места, где остановились.").replace("{","(").replace("}",")")[:170].rsplit(" ",1)[0]+"…" if len(m.get("text") or "")>170 else (m.get("text") or "Продолжите с того места, где остановились.").replace("{","(").replace("}",")"))+"}","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,
@@ -933,7 +989,7 @@ def home():
         m=json.loads(raw)
         items.append({"type":"separate","layout":f"{6+n*2},1,2,4","color":"#172b42",
                       "title":m["title"],"titleFooter":m.get("year",""),
-                      "image":m.get("image",""),"imageFiller":"fit","imageOverlay":0,"imagePreload":False,"selection":{"headline":m["title"]},
+                      "image":m.get("image",""),"imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True,"selection":poster_selection(m["title"],m.get("year",""),m.get("backdrop","")),
                       "action":screen(f"/watchlist/{ident}.json")})
     shortcuts = [("Новые фильмы","new-releases","/new.json?kind=movie"),
                  ("Новые сериалы","tv","/new.json?kind=tv"),
@@ -960,7 +1016,7 @@ def home():
         items[3]=tile("8,0,4,1","Новые сериалы","", "content:"+action_url("/new.json",kind="tv"))
         items.extend([tile("0,5,6,1","Новые фильмы","", "content:"+action_url("/new.json",kind="movie")),
                       tile("6,5,6,1","Проверка телевизора","build",screen("/msx-test.json"))])
-    return jsonify({"type":"pages","headline":"Media Center","background":ui_backdrop_url(),"pages":[{"items":focus_style(items)}]})
+    return jsonify({"type":"pages","headline":"Media Center","background":home_bg,"pages":[{"items":focus_style(items)}]})
 
 @app.route("/continue.json")
 def continue_list():
@@ -972,13 +1028,14 @@ def continue_list():
     for (raw,) in rows:
         meta = json.loads(raw)
         items.append({"title":meta["title"],"image":meta.get("image",""),"titleFooter":"Начато — позиция хранится на устройстве","action":"content:" + action_url("/input",input=meta["title"])})
-    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False},"items":items or [{"title":"Нет незавершённых просмотров"}]})
+    return jsonify({"type":"pages","background":ui_backdrop_url(),"headline":"Продолжить просмотр","template":{"type":"separate","layout":"0,0,3,6","color":"#202d3f","imageFiller":"fit","imageOverlay":0,"imagePreload":False,"round":True},"items":items or [{"title":"Нет незавершённых просмотров"}]})
 
 @app.route("/preferences.json")
 def preferences():
     if not API_TOKEN:
         return jsonify({"error":"Configure authentication first"}),403
     return series_panel("Приватность и настройки",[
+        {"title":"Оформление","action":"content:"+action_url("/ui/settings.json")},
         {"title":"История: до 200 записей / 180 дней"},
         {"title":"Позиция видео сохраняется на телевизоре"},
         {"title":"Очистить историю","action":"panel:" + action_url("/history/confirm.json")},
@@ -1089,7 +1146,7 @@ def input_handler():
             "title": f["title"],
             "image": f["image"],
             "titleFooter": f["titleFooter"],
-            "selection":{"headline":f["title"]},
+            "selection":poster_selection(f["title"],f["year"]),
             "action": "content:" + action_url(f"/search/{f['id']}.json")
         })
 
@@ -1103,7 +1160,8 @@ def input_handler():
             "color": "#202d3f",
             "imageFiller": "fit",
             "imageOverlay": 0,
-            "imagePreload": False
+            "imagePreload": False,
+            "round": True
         },
         "items": items or [{
             "title": "Ничего не найдено",

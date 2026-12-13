@@ -79,3 +79,6 @@ The administrator can use /source to see the configured catalog address, /setsou
 ## Watchlist and new releases
 
 The private watchlist is stored in SQLite separately from favorites. For new releases, configure `TMDB_READ_TOKEN` in `.env` using a TMDB API Read Access Token and recreate the MSX container. The feed displays popular films and series first released in the last 90 days, with a six-hour shared cache and up to 24-hour stale fallback. Results are metadata, not evidence of playback availability. TMDB entries and catalog entries use different identifiers, so the same title can be saved twice via different sources. The service does not automatically remove watched items. Review TMDB attribution and API licensing requirements before public or commercial distribution: https://developer.themoviedb.org/docs/faq .
+
+### Appearance
+Cinema (default), Signature, and Minimal themes are stored per account. TMDB_READ_TOKEN enables on-focus artwork lookup by exact title/year; no match or API error uses the local background. New release images use TMDB backdrop_path directly. MSX's native dimming is retained. The explicit rounded style switch changes the MSX client's global setting (rounded style since 0.1.156; direct settings action since 0.1.167). On older clients use Settings > Rounded Style if present. No TMDB credential is included in client JSON.

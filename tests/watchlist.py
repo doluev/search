@@ -40,3 +40,16 @@ with tempfile.TemporaryDirectory() as d:
     assert c.post(f"/watchlist/remove/{fid}",query_string=q).status_code==200
     assert len(c.get("/watchlist.json",query_string=q).json["items"])==1
     print("WATCHLIST ISOLATION, DEDUP, INDEPENDENT RELEASE METADATA AND CACHE: PASS",flush=True)
+
+# Match on both exact title and year; ambiguity falls back to the default art.
+from recommendations import find_backdrop
+from unittest.mock import Mock, patch
+os.environ["TMDB_READ_TOKEN"]="test-token"
+row={"media_type":"movie","id":123,"title":"Exact Test","release_date":"2020-01-01","backdrop_path":"/test.jpg"}
+with patch("recommendations.requests.get",return_value=Mock(status_code=200,json=lambda:{"results":[row]})) as req:
+    assert find_backdrop("Exact Test","2020")=="https://image.tmdb.org/t/p/w1280/test.jpg"
+    assert find_backdrop("Exact Test","2020")=="https://image.tmdb.org/t/p/w1280/test.jpg"
+    assert req.call_count==1
+    assert find_backdrop("Exact Test","2021")==""
+with patch("recommendations.requests.get",return_value=Mock(status_code=200,json=lambda:{"results":[row,dict(row,id=456)]})):
+    assert find_backdrop("Exact Test","2019")==""

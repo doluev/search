@@ -90,12 +90,12 @@ with tempfile.TemporaryDirectory() as d:
                 if u.path.startswith("/poster/"):
                     n=int(u.path.rsplit("/",1)[1].split(".")[0])
                     return r.fulfill(status=200,headers=cors,content_type="image/png",body=images[n])
-                if u.path.startswith("/ui/"):
+                if u.path.startswith("/ui/") and u.path not in ("/ui/resolve-backdrop","/ui/settings.json","/ui/theme"):
                     resp=client.get(u.path)
                     return r.fulfill(status=resp.status_code,headers=cors,content_type=resp.content_type,body=resp.data)
                 if live and u.path=="/video.json":
                     return r.fulfill(status=403,headers=cors,body="Playback disabled in metadata test")
-                with patch("server.recent_titles",return_value=records),patch("server.start_async_parsing"):
+                with patch("server.recent_titles",return_value=records),patch("server.start_async_parsing"),patch("server.find_backdrop",return_value=server.BASE_URL+"/ui/backdrop.svg") :
                     resp=client.open(u.path+("?" + u.query if u.query else ""),method=r.request.method,data=r.request.post_data)
                 r.fulfill(status=resp.status_code,headers=cors,content_type=resp.content_type,body=resp.data)
             context.route("https://msx-test.invalid/**",route)
@@ -124,7 +124,7 @@ with tempfile.TemporaryDirectory() as d:
                 capture("watchlist","/watchlist.json",titles[1])
                 capture("favorites","/favorites.json",titles[0])
                 if not live:
-                    capture("new","/new.json?kind=movie","Город будущего")
+                    capture("new","/new.json?kind=movie","Северное сияние")
                 capture("settings","/preferences.json","Проверка телевизора")
             except Exception:
                 page.screenshot(path=str(out/f"{width}-failure.png"))

@@ -45,6 +45,13 @@ with tempfile.TemporaryDirectory() as d:
             assert active[0]["action"]=="update:content:"+i["id"]
             assert "#42E4D2" in active[0]["data"]["label"]
             assert b"#42E4D2" in client.get(urlsplit(active[0]["data"]["image"]).path).data
+    assert client.post("/ui/theme",query_string={"token":a,"theme":"minimal"}).status_code==200
+    assert "minimal=1" in client.get("/home.json",query_string={"token":a}).json["background"]
+    assert "minimal=1" not in client.get("/home.json",query_string={"token":b}).json["background"]
+    assert client.post("/ui/theme",query_string={"token":a,"theme":"bad"}).status_code==400
+    assert client.post("/ui/theme",query_string={"theme":"cinema"}).status_code==401
+    assert client.post("/ui/theme",query_string={"token":a,"theme":"cinema"}).status_code==200
+    assert client.get("/ui/settings.json",query_string={"token":a}).status_code==200
     occupied=set()
     for item in items:
         x,y,w,h=map(int,item["layout"].split(","))
