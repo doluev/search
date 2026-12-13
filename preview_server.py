@@ -17,8 +17,8 @@ app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
-VERSION = "2.3.0"
-BUILD = "V10"
+VERSION = "2.3.1"
+BUILD = "V10.1"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -75,14 +75,17 @@ def preview(name):
         data["background"]=BASE+"/preview/art-"+str(n)+"-wide.svg"
         if "hero" not in request.args:
             try:
-                rows=source_rows("")
-                if not rows: raise ValueError("Empty catalog")
+                rows=home_rows()
+                if not rows: raise ValueError("Catalog not cached yet")
                 first=rows[0]
                 items[4].update(titleHeader="НОВИНКА",headline=first["title"],image=first["image"],action=first["action"],text=first.get("titleFooter",""))
                 for target, row in zip(items[5:8],rows[1:4]):
                     target.update(title=row["title"],image=row["image"],action=row["action"])
+                if len(rows)<4:
+                    del items[4+len(rows):8]
             except (requests.RequestException,ValueError):
-                items[4].update(titleHeader="КИНОВОД",headline="Источник недоступен",text="Откройте каталог для повторной попытки",action="content:"+BASE+"/catalog.json")
+                items[4].update(titleHeader="КИНОВОД",headline="Открыть каталог",image=BASE+"/preview/icon-catalog.svg",text="Загрузка данных источника",action="content:"+BASE+"/catalog.json")
+                del items[5:8]
     return jsonify(data)
 
 @app.get("/catalog.json")
@@ -106,6 +109,31 @@ _CACHE=OrderedDict()
 _QUERIES=OrderedDict()
 _LOCK=threading.Lock()
 _SLOTS=threading.BoundedSemaphore(2)
+_HOME_REFRESH_AT=None
+_HOME_REFRESHING=False
+
+def home_rows():
+    # Never block the MSX boot screen on a remote HTTP request.
+    global _HOME_REFRESH_AT, _HOME_REFRESHING
+    now=time.monotonic()
+    with _LOCK:
+        hit=_QUERIES.get(("catalog",""))
+        rows=hit[1] if hit and now-hit[0]<1800 else []
+        if (not hit or now-hit[0]>=300) and not _HOME_REFRESHING and (_HOME_REFRESH_AT is None or now-_HOME_REFRESH_AT>=60):
+            _HOME_REFRESH_AT=now
+            _HOME_REFRESHING=True
+            threading.Thread(target=refresh_home_catalog,daemon=True).start()
+    return rows
+
+def refresh_home_catalog():
+    global _HOME_REFRESHING
+    try:
+        source_rows("")
+    except Exception:
+        app.logger.warning("Home catalog refresh failed",exc_info=True)
+    finally:
+        with _LOCK:
+            _HOME_REFRESHING=False
 
 def text_value(node, limit=200):
     return node.get_text(" ",strip=True)[:limit] if node else ""
@@ -131,12 +159,12 @@ def fetch_html(url,params=None):
                 raw.extend(chunk)
                 if len(raw)>2*1024*1024:
                     raise ValueError("Response too large")
-            return BeautifulSoup(raw,"html.parser")
+            return BeautifulSoup(bytes(raw),"html.parser")
     finally:
         _SLOTS.release()
 
 def message(title,detail):
-    return jsonify({"type":"pages","headline":title,"background":BASE+"/preview/art-0-wide.svg","items":[{"type":"default","layout":"0,0,9,3","headline":title,"text":detail,"action":"content:"+BASE+"/preview/home.json"}]})
+    return jsonify({"type":"pages","headline":title,"background":BASE+"/preview/art-0-wide.svg","pages":[{"items":[{"type":"default","layout":"0,0,9,3","headline":title,"text":detail,"action":"content:"+BASE+"/preview/home.json"}]}]})
 
 def source_rows(q):
     key=("search",q.casefold()) if q else ("catalog","")
@@ -180,7 +208,8 @@ def source_rows(q):
             while len(_QUERIES)>80:
                 _QUERIES.popitem(last=False)
         return rows
-    except (requests.RequestException,ValueError):
+    except Exception:
+        app.logger.warning("Source metadata fetch failed",exc_info=True)
         if hit and now-hit[0]<1800:
             return hit[1]
         raise
@@ -188,14 +217,14 @@ def source_rows(q):
 def live_search(q):
     try:
         return render_results(q,source_rows(q),{"input":q})
-    except (requests.RequestException,ValueError):
+    except Exception:
         return message("Поиск временно недоступен","Повторите поиск позже.")
 
 def live_catalog(section_name=""):
     section_name="new" if section_name=="new" else ""
     try:
         return render_results("Новинки • Киновод" if section_name else "Каталог • Киновод",source_rows(""),{"catalog":"1","section_name":section_name})
-    except (requests.RequestException,ValueError):
+    except Exception:
         return message("Каталог Киновода недоступен","Повторите попытку позже. Демонстрационные данные не подменяют каталог.")
 
 @app.get("/catalog/<ident>.json")
@@ -229,7 +258,8 @@ def live_detail(ident):
         items[-1]["headline"]="Тест видео"
         items[-1]["action"]=SAMPLE
         return jsonify(data)
-    except (requests.RequestException,ValueError):
+    except Exception:
+        app.logger.warning("Detail fetch failed",exc_info=True)
         return message("Карточка недоступна","Попробуйте открыть её повторно.")
 
 def demo_rows():
