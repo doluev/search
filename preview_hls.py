@@ -1,11 +1,11 @@
-"""Direct playback of explicitly configured, authorized HLS URLs.
-No upstream player scraping, redirects, proxying, or credential handling.
+"""Source-neutral playback of authorized, openly published HLS manifests.
+Only standard HTML media elements and explicitly configured stream URLs.
 """
 import json
 import re
 import unicodedata
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urljoin
 
 CONFIG_PATH = Path(__file__).with_name("preview_hls_config.json")
 
@@ -64,4 +64,60 @@ def resolve_stream(title, year, config_path=None):
 
 def playback_action(title, year, config_path=None):
     url = resolve_stream(title, year, config_path)
+    return "video:" + url if url else None
+
+def https_origin(value):
+    """Normalize a trusted HTTPS origin; reject credentials and nonstandard ports."""
+    try:
+        parts = urlsplit(value)
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            return None
+        if parts.port not in (None, 443):
+            return None
+        return "https://" + parts.hostname.lower()
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def load_discovery(config_path=None):
+    try:
+        data = json.loads(Path(config_path or CONFIG_PATH).read_text(encoding="utf-8"))
+        config = data.get("discovery", {})
+        if not isinstance(config, dict) or config.get("enabled") is not True:
+            return None
+        pages = config.get("page_origins", [])
+        media = config.get("media_origins", [])
+        if not isinstance(pages, list) or not isinstance(media, list):
+            return None
+        page_origins = {origin for value in pages if (origin := https_origin(value))}
+        media_origins = {origin for value in media if (origin := https_origin(value))}
+        return page_origins, media_origins
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def discover_public_hls(soup, page_url, config_path=None):
+    """Read direct HLS sources declared in standard HTML video markup."""
+    allowed = load_discovery(config_path)
+    if not allowed or not soup:
+        return None
+    page_origins, media_origins = allowed
+    if https_origin(page_url) not in page_origins:
+        return None
+    candidates = []
+    for element in soup.select("video[src], video source[src]", limit=32):
+        raw = element.get("src")
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        try:
+            url = validate_hls_url(urljoin(page_url, raw.strip()))
+            if url and https_origin(url) in media_origins and url not in candidates:
+                candidates.append(url)
+        except ValueError:
+            continue
+    return candidates[0] if candidates else None
+
+
+def automatic_playback_action(soup, page_url, config_path=None):
+    url = discover_public_hls(soup, page_url, config_path)
     return "video:" + url if url else None
