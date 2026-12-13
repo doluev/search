@@ -27,3 +27,9 @@ assert sum(i["type"]=="separate" for p in r["pages"] for i in p["items"])==1
 r=c.get("/input?demo=1&country=Россия&year=2020").json
 assert sum(i["type"]=="separate" for p in r["pages"] for i in p["items"])==1
 print("TV preview filters PASS",BUILD)
+
+for mode,label in (("continue","ПРОДОЛЖИТЬ ПРОСМОТР"),("watchlist","ХОЧУ ПОСМОТРЕТЬ"),("new","НОВИНКА")):
+    home=c.get("/preview/home.json?hero="+mode).json["pages"][0]["items"]
+    assert home[3]["label"]=="Каталог"
+    assert home[4]["titleHeader"]==label
+assert "Каталог" in c.get("/catalog.json").json["headline"]

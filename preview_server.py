@@ -17,8 +17,8 @@ app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
-VERSION = "2.1.1"
-BUILD = "V8.1"
+VERSION = "2.2.0"
+BUILD = "V9"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -35,7 +35,7 @@ def headers(response):
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", mode="tv-preview", catalog="live-metadata", ui="visible-filters", version=VERSION, build=BUILD)
+    return jsonify(status="ok", mode="tv-preview", catalog="live-metadata", ui="catalog-and-smart-hero", version=VERSION, build=BUILD)
 
 @app.get("/")
 @app.get("/msx/start.json")
@@ -53,11 +53,30 @@ def preview(name):
         return render_results("Демонстрационный каталог", demo_rows(), {"demo":"1"})
     if name == "settings.json":
         data["headline"]="Настройки • "+BUILD+" / "+VERSION
+        data["pages"][0]["items"].extend([{"type":"button","layout":f"0,{n+3},6,1","title":label,"action":"content:"+BASE+"/preview/home.json?hero="+mode} for n,(mode,label) in enumerate([("continue","Демо: незавершённый"),("watchlist","Демо: хочу посмотреть"),("new","Демо: новинка")])])
     if name == "home.json":
         data["headline"]="Media Center • DEMO • "+BUILD
         for i, lang in enumerate(("ru", "en")):
             data["pages"][0]["items"][i]["action"] = ("content:request:interaction:" + BASE + "/input?input={INPUT}|default|" + lang + "|Поиск фильма||||Введите название@https://msx.benzac.de/interaction/input.html")
+        items=data["pages"][0]["items"]
+        top=items[3]
+        top.update(label="Каталог",image=BASE+"/preview/icon-catalog.svg",action="content:"+BASE+"/catalog.json")
+        for item in items:
+            for update in item.get("selection",{}).get("data",{}).get("actions",[]):
+                if update.get("action")=="update:content:"+top["id"]:
+                    d=update["data"]
+                    d["label"]=d["label"].replace("Продолжить","Каталог")
+                    d["image"]=d["image"].replace("icon-play-circle","icon-catalog")
+        hero=request.args.get("hero","new")
+        n,label={"continue":(0,"ПРОДОЛЖИТЬ ПРОСМОТР"),"watchlist":(1,"ХОЧУ ПОСМОТРЕТЬ"),"new":(2,"НОВИНКА")}.get(hero,(2,"НОВИНКА"))
+        film=read_json("library.json")["items"][n]
+        items[4].update(titleHeader=label,headline=film["title"],image=film["image"],action=film["action"],text="Демонстрация приоритета баннера")
+        data["background"]=BASE+"/preview/art-"+str(n)+"-wide.svg"
     return jsonify(data)
+
+@app.get("/catalog.json")
+def browse_catalog():
+    return render_results("Каталог • демо",demo_rows(),{"demo":"1","catalog":"1"})
 
 @app.route("/input", methods=["GET", "POST"])
 def search():
@@ -67,7 +86,7 @@ def search():
     rows=demo_rows()
     if q:
         rows=[i for i in rows if q.casefold().replace("ё","е") in i["title"].casefold().replace("ё","е")]
-    return render_results(q or "Демонстрационный каталог",rows,{"input":q,"demo":"1"})
+    return render_results(q or ("Каталог • демо" if request.args.get("catalog")=="1" else "Демонстрационный каталог"),rows,{"input":q,"demo":"1","catalog":request.args.get("catalog","0")})
 
 # Public metadata only; no player page scripts, stream URLs, cookies, or browser.
 SOURCE="https://www.kinovod.xyz"
@@ -211,7 +230,7 @@ def render_results(q, rows, base):
     year=request.args.get("year","")[:12]
     rating=request.args.get("rating","")[:8]
     country=request.args.get("country","")[:80]
-    density=request.args.get("density","12")
+    density=request.args.get("density","8")
     if density not in ("8","12"): density="12"
     sort=request.args.get("sort","relevance")
     if sort not in ("relevance","year","rating"): sort="relevance"
@@ -258,27 +277,23 @@ def render_results(q, rows, base):
             shown=[o for o in opts if o["title"].startswith("По ")]
         shown=[{"title":"← К результатам","action":action()}]+shown
         return jsonify({"type":"list","headline":"Фильтры • "+BUILD,"background":BASE+"/preview/art-0-wide.svg","template":{"type":"button","layout":"0,0,6,1","color":"msx-glass","round":2},"items":shown})
-    def side(y,label,section=None,**change):
-        dest=action(view="filters",section=section) if section else action(**change)
-        return {"type":"button","layout":f"0,{y},4,1","title":label,"color":"#24354a","round":2,"action":dest}
-    sidebar=[side(0,"Фильтры","all"),side(1,"Год: "+(year or "любой"),"year"),
-             side(2,"Рейтинг: "+(rating+"+" if rating else "любой"),"rating"),
-             side(3,"Страна: "+(safe_text(country) or "любая"),"country"),
-             side(4,"Сортировка","sort"),side(5,density+" карточек","density"),
-             side(6,"Сбросить",year="",rating="",country="",sort="relevance"),
-             side(7,"Главное меню")]
-    sidebar[-1]["action"]="content:"+BASE+"/preview/home.json?v="+VERSION
     per=int(density)
     cols=per//2
-    w=12//cols
     pages=[]
     for offset in range(0,max(1,len(visible)),per):
-        tiles=[dict(x) for x in sidebar]
+        # 8 portrait tiles are 3x4, without a sidebar. 12 use a compact 2x3 grid.
+        if per==8:
+            tiles=[{"type":"button","layout":"0,0,2,1","title":"Фильтры","action":action(view="filters",section="all"),"round":2},
+                   {"type":"button","layout":"14,0,2,1","title":"12","action":action(density="12"),"round":2}]
+        else:
+            tiles=[{"type":"button","layout":"0,0,4,1","title":"Фильтры","action":action(view="filters",section="all"),"round":2},
+                   {"type":"button","layout":"12,0,4,1","title":"8 карточек","action":action(density="8"),"round":2}]
         for n,row in enumerate(visible[offset:offset+per]):
             tile=dict(row)
-            tile.update(type="separate",layout=f"{4+(n%cols)*w},{1+(n//cols)*3},{w},3",color="#202d3f",imageFiller="fit",imageOverlay=0,imagePreload=False,round=True)
+            layout=f"{2+(n%cols)*3},{(n//cols)*4},3,4" if per==8 else f"{2+(n%cols)*2},{1+(n//cols)*3},2,3"
+            tile.update(type="separate",layout=layout,color="#202d3f",imageFiller="fit",imageOverlay=0,imagePreload=False,round=True)
             tiles.append(tile)
         if not visible:
-            tiles.append({"type":"default","layout":"4,1,12,3","headline":"Нет совпадений","text":"Измените фильтры","action":action(year="",rating="",country="")})
+            tiles.append({"type":"default","layout":"2,2,12,3","headline":"Нет совпадений","text":"Измените фильтры","action":action(year="",rating="",country="")})
         pages.append({"items":tiles})
     return jsonify({"type":"pages","compress":True,"headline":summary,"background":BASE+"/preview/art-0-wide.svg","pages":pages})
