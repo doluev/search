@@ -17,8 +17,8 @@ app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
-VERSION = "2.2.1"
-BUILD = "V9.1"
+VERSION = "2.3.0"
+BUILD = "V10"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -35,7 +35,7 @@ def headers(response):
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", mode="tv-preview", catalog="live-metadata", ui="catalog-and-smart-hero", version=VERSION, build=BUILD)
+    return jsonify(status="ok", mode="tv-preview", catalog="kinovod-primary", ui="fixed-ten-posters", version=VERSION, build=BUILD)
 
 @app.get("/")
 @app.get("/msx/start.json")
@@ -55,7 +55,7 @@ def preview(name):
         data["headline"]="Настройки • "+BUILD+" / "+VERSION
         data["pages"][0]["items"].extend([{"type":"button","layout":f"0,{n+3},6,1","title":label,"action":"content:"+BASE+"/preview/home.json?hero="+mode} for n,(mode,label) in enumerate([("continue","Демо: незавершённый"),("watchlist","Демо: хочу посмотреть"),("new","Демо: новинка")])])
     if name == "home.json":
-        data["headline"]="Media Center • DEMO • "+BUILD
+        data["headline"]="Media Center • "+BUILD
         for i, lang in enumerate(("ru", "en")):
             data["pages"][0]["items"][i]["action"] = ("content:request:interaction:" + BASE + "/input?input={INPUT}|default|" + lang + "|Поиск фильма||||Введите название@https://msx.benzac.de/interaction/input.html")
         items=data["pages"][0]["items"]
@@ -67,22 +67,33 @@ def preview(name):
                     d=update["data"]
                     d["label"]=d["label"].replace("Продолжить","Каталог")
                     d["image"]=d["image"].replace("icon-play-circle","icon-catalog")
+        items[2]["action"]="content:"+BASE+"/catalog.json?section_name=new"
         hero=request.args.get("hero","new")
         n,label={"continue":(0,"ПРОДОЛЖИТЬ ПРОСМОТР"),"watchlist":(1,"ХОЧУ ПОСМОТРЕТЬ"),"new":(2,"НОВИНКА")}.get(hero,(2,"НОВИНКА"))
         film=read_json("library.json")["items"][n]
         items[4].update(titleHeader=label,headline=film["title"],image=film["image"],action=film["action"],text="Демонстрация приоритета баннера")
         data["background"]=BASE+"/preview/art-"+str(n)+"-wide.svg"
+        if "hero" not in request.args:
+            try:
+                rows=source_rows("")
+                if not rows: raise ValueError("Empty catalog")
+                first=rows[0]
+                items[4].update(titleHeader="НОВИНКА",headline=first["title"],image=first["image"],action=first["action"],text=first.get("titleFooter",""))
+                for target, row in zip(items[5:8],rows[1:4]):
+                    target.update(title=row["title"],image=row["image"],action=row["action"])
+            except (requests.RequestException,ValueError):
+                items[4].update(titleHeader="КИНОВОД",headline="Источник недоступен",text="Откройте каталог для повторной попытки",action="content:"+BASE+"/catalog.json")
     return jsonify(data)
 
 @app.get("/catalog.json")
 def browse_catalog():
-    return render_results("Каталог • демо",demo_rows(),{"demo":"1","catalog":"1"})
+    return live_catalog(request.args.get("section_name",""))
 
 @app.route("/input", methods=["GET", "POST"])
 def search():
     q = (request.values.get("input") or "").strip()[:200]
-    if request.args.get("demo")!="1" and q:
-        return live_search(q)
+    if request.args.get("demo")!="1":
+        return live_search(q) if q else live_catalog(request.args.get("section_name",""))
     rows=demo_rows()
     if q:
         rows=[i for i in rows if q.casefold().replace("ё","е") in i["title"].casefold().replace("ё","е")]
@@ -127,17 +138,18 @@ def fetch_html(url,params=None):
 def message(title,detail):
     return jsonify({"type":"pages","headline":title,"background":BASE+"/preview/art-0-wide.svg","items":[{"type":"default","layout":"0,0,9,3","headline":title,"text":detail,"action":"content:"+BASE+"/preview/home.json"}]})
 
-def live_search(q):
-    key=q.casefold()
+def source_rows(q):
+    key=("search",q.casefold()) if q else ("catalog","")
     now=time.monotonic()
     with _LOCK:
         hit=_QUERIES.get(key)
         if hit and now-hit[0]<300:
-            return render_results(q,hit[1],{"input":q})
+            return hit[1]
     try:
-        soup=fetch_html(SOURCE+"/search",{"query":q})
+        soup=fetch_html(SOURCE+"/search",{"query":q}) if q else fetch_html(SOURCE+"/")
         rows=[]
-        for item in soup.select("ul.items.with_spacer li.item",limit=40):
+        seen=set()
+        for item in soup.select("ul.items li.item, li.item",limit=120):
             a=item.select_one(".title a")
             if not a or not a.get("href"):
                 continue
@@ -145,8 +157,9 @@ def live_search(q):
             if urlsplit(link).netloc!=urlsplit(SOURCE).netloc or urlsplit(link).scheme!="https":
                 continue
             title=text_value(a)
-            if not title:
+            if not title or link in seen:
                 continue
+            seen.add(link)
             year=text_value(item.select_one(".year"))
             rating=text_value(item.select_one(".rating"))
             quality=text_value(item.select_one(".quality, .q"))
@@ -158,14 +171,32 @@ def live_search(q):
                 while len(_CACHE)>600:
                     _CACHE.popitem(last=False)
             rows.append({"_year":year,"_rating":rating,"_country":country,"title":safe_text(title),"titleFooter":safe_text(", ".join(x for x in (year,quality,rating) if x)),"image":poster,"selection":{"headline":safe_text(title)},"action":"content:"+BASE+"/catalog/"+ident+".json"})
-        rows.sort(key=lambda i: (i["title"].casefold()==key,i["title"].casefold().startswith(key)),reverse=True)
+        if q:
+            rows.sort(key=lambda i: (i["title"].casefold()==q.casefold(),i["title"].casefold().startswith(q.casefold())),reverse=True)
+        elif not rows:
+            raise ValueError("No catalog entries found")
         with _LOCK:
             _QUERIES[key]=(now,rows)
             while len(_QUERIES)>80:
                 _QUERIES.popitem(last=False)
-        return render_results(q,rows,{"input":q})
+        return rows
     except (requests.RequestException,ValueError):
-        return message("Каталог временно недоступен","Повторите поиск позже. Демонстрационные ролики доступны в Настройках.")
+        if hit and now-hit[0]<1800:
+            return hit[1]
+        raise
+
+def live_search(q):
+    try:
+        return render_results(q,source_rows(q),{"input":q})
+    except (requests.RequestException,ValueError):
+        return message("Поиск временно недоступен","Повторите поиск позже.")
+
+def live_catalog(section_name=""):
+    section_name="new" if section_name=="new" else ""
+    try:
+        return render_results("Новинки • Киновод" if section_name else "Каталог • Киновод",source_rows(""),{"catalog":"1","section_name":section_name})
+    except (requests.RequestException,ValueError):
+        return message("Каталог Киновода недоступен","Повторите попытку позже. Демонстрационные данные не подменяют каталог.")
 
 @app.get("/catalog/<ident>.json")
 def live_detail(ident):
