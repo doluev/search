@@ -11,15 +11,15 @@ import requests
 from bs4 import BeautifulSoup
 from pathlib import Path
 from flask import Flask, jsonify, request, send_from_directory, abort, Response
-from preview_hls import playback_action
+from preview_hls import playback_action, automatic_playback_action
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 8192
 ROOT = Path(__file__).resolve().parent / "preview"
 OLD = "https://raw.githubusercontent.com/doluev/search/tv-preview/preview/"
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:5000").rstrip("/")
-VERSION = "2.3.3"
-BUILD = "V10.3"
+VERSION = "2.3.4"
+BUILD = "V10.4"
 
 def read_json(name):
     return json.loads((ROOT / name).read_text(encoding="utf-8").replace(OLD, BASE + "/preview/"))
@@ -36,7 +36,7 @@ def headers(response):
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", mode="tv-preview", catalog="kinovod-primary", ui="fixed-ten-posters", playback="configured-hls", version=VERSION, build=BUILD)
+    return jsonify(status="ok", mode="tv-preview", catalog="kinovod-primary", ui="fixed-ten-posters", playback="configured-public-hls", version=VERSION, build=BUILD)
 
 @app.get("/")
 @app.get("/msx/start.json")
@@ -296,7 +296,8 @@ def live_detail(ident):
         data["headline"]=safe_text(title)
         items=data["pages"][0]["items"]
         items[0]["image"]=poster
-        action=playback_action(catalog_title,catalog_year) or playback_action(title,year)
+        action=(playback_action(catalog_title,catalog_year) or playback_action(title,year)
+                or automatic_playback_action(soup,link))
         unavailable="info:Для этого фильма HLS-поток не настроен"
         items[0]["action"]=action or unavailable
         items[3]["headline"]=safe_text(" • ".join(genres+[year]) or "Фильм")
