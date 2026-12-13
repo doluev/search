@@ -1,0 +1,58 @@
+name: Parser diagnostics tests
+on:
+  push:
+    branches: [hls-diagnostics-v2]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install flask requests beautifulsoup4 playwright
+      - name: Verify diagnostic paths with isolated browser doubles
+        run: |
+          python -m py_compile server.py series_metadata.py
+          python - <<'PY'
+          import os
+          from unittest.mock import MagicMock, patch
+          os.environ.update(CACHE_DB='/tmp/hls-diagnostics-test.sqlite',MSX_API_TOKEN='',TMDB_READ_TOKEN='')
+          import server
+          def test_case(expected, stage):
+              mid=server.cache_movie('https://fixture.invalid/movie')
+              with patch.object(server,'sync_playwright') as pw:
+                  engine=pw.return_value.__enter__.return_value
+                  browser=engine.chromium.launch.return_value
+                  page=browser.new_page.return_value
+                  page.goto.return_value.status=200
+                  page.query_selector_all.return_value=[]
+                  page.title.return_value='Test'
+                  if stage=='launch':
+                      engine.chromium.launch.side_effect=RuntimeError('test launch')
+                  elif stage=='navigation':
+                      page.goto.side_effect=RuntimeError('test navigation')
+                  elif stage=='http':
+                      page.goto.return_value.status=503
+                  elif stage=='dom':
+                      page.query_selector_all.side_effect=RuntimeError('test DOM')
+                  server.scrape_movie_async('https://fixture.invalid/movie',mid)
+                  row=server.cache_get(mid)
+                  assert row['status']=='failed',row
+                  assert row['data']['reason']==expected,row
+                  assert 'diagnostic' in row['data'],row
+                  with patch.object(server,'start_async_parsing') as start:
+                      result=server.app.test_client().get('/video.json?id='+str(mid))
+                      assert result.status_code==200,result.data
+                      assert 'retry=1' in result.json['items'][0]['action'],result.json
+                      start.assert_not_called()
+                      result=server.app.test_client().get('/video.json?id='+str(mid)+'&retry=1')
+                      assert result.status_code==200
+                      start.assert_called_once()
+              print('PASS',expected,flush=True)
+          for reason,stage in [('browser_launch_failed','launch'),('navigation_failed','navigation'),('page_http_error','http'),('no_hls_detected','none'),('browser_processing_failed','dom')]:
+              test_case(reason,stage)
+          PY
