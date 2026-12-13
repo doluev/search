@@ -68,3 +68,19 @@ with patch.object(preview_server,"source_rows",side_effect=TypeError("simulated 
         result=c.get(path)
         assert result.status_code==200 and result.json["pages"][0]["items"]
 print("HTTP parser and boot regression PASS",BUILD)
+
+# Poster URL resolution and same-origin image response.
+path="/storage/242x358/posters/2026/11/test123.jpg"
+poster=BeautifulSoup(f"<img src='{path}'>","html.parser").img
+assert preview_server.image_url(poster,preview_server.SOURCE)==preview_server.BASE+"/poster"+path
+assert c.get("/poster/storage/other/test.jpg").status_code==404
+response=MagicMock()
+response.status_code=200
+response.headers={"Content-Type":"image/jpeg"}
+response.iter_content.return_value=iter([b"\xff\xd8\xff\xd9"])
+response.__enter__.return_value=response
+with patch.object(preview_server.requests,"get",return_value=response):
+    result=c.get("/poster"+path)
+    assert result.status_code==200 and result.mimetype=="image/jpeg"
+    assert result.data==b"\xff\xd8\xff\xd9"
+print("Poster delivery regression PASS",BUILD)
