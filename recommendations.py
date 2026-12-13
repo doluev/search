@@ -109,3 +109,39 @@ def find_backdrop(title, year):
         return result
     finally:
         _backdrop_slots.release()
+
+def discover_titles(kind="movie", year="", country="", rating="", page=1, sort="popularity"):
+    """One bounded page of TMDB metadata; no stream or availability claims."""
+    token=os.getenv("TMDB_READ_TOKEN","").strip()
+    if not token:
+        return [],0
+    if kind not in ("movie","tv") or sort not in ("popularity","rating","year") or not 1<=page<=500:
+        raise ValueError("Invalid catalog parameters")
+    field="primary_release_date" if kind=="movie" else "first_air_date"
+    p={"language":"ru-RU","include_adult":"false","page":page,"sort_by":{"popularity":"popularity.desc","rating":"vote_average.desc","year":field+".desc"}[sort],field+".lte":dt.date.today().isoformat()}
+    if year:
+        if not re.fullmatch(r"(?:19|20)\d{2}",year): raise ValueError("Invalid year")
+        y=int(year)
+        p[field+".gte"]=f"{y}-01-01"
+        p[field+".lte"]=min(f"{y+9 if y%10==0 else y}-12-31",dt.date.today().isoformat())
+    if country:
+        if not re.fullmatch(r"[A-Z]{2}",country): raise ValueError("Invalid country")
+        p["with_origin_country"]=country
+    if rating:
+        if rating not in ("6","7","8","9"): raise ValueError("Invalid rating")
+        p["vote_average.gte"]=rating
+        p["vote_count.gte"]=20
+    elif sort=="rating":
+        p["vote_count.gte"]=20
+    resp=requests.get("https://api.themoviedb.org/3/discover/"+kind,params=p,headers={"Authorization":"Bearer "+token,"Accept":"application/json"},timeout=(3,8),allow_redirects=False)
+    resp.raise_for_status()
+    payload=resp.json()
+    rows=[]
+    for row in payload.get("results",[])[:20]:
+        title=row.get("title" if kind=="movie" else "name")
+        if not isinstance(title,str) or not title.strip() or row.get("adult"): continue
+        poster=row.get("poster_path")
+        date=str(row.get("release_date" if kind=="movie" else "first_air_date") or "")
+        score=row.get("vote_average")
+        rows.append({"title":title[:200],"year":date[:10],"rating":f"{score:.1f}" if isinstance(score,(int,float)) and row.get("vote_count",0)>0 else "—","image":"https://image.tmdb.org/t/p/w342"+poster if isinstance(poster,str) and re.fullmatch(r"/[A-Za-z0-9_.-]+",poster) else "","backdrop":backdrop_url(row.get("backdrop_path"))})
+    return rows,min(500,max(0,int(payload.get("total_pages",0))))

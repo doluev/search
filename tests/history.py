@@ -30,6 +30,9 @@ with tempfile.TemporaryDirectory() as d:
     assert callback(pa,"start").status_code==200
     assert client.get("/history.json",query_string={"token":a}).json["items"][0]["titleFooter"]=="Начато"
     assert client.get("/history.json",query_string={"token":b}).json["items"][0]["title"]=="История пока пуста"
+    assert "trigger:98%" in pa
+    url=urlsplit(pa["trigger:98%"].removeprefix("shot:execute:service:silent:"))
+    assert client.post(url.path+"?"+url.query).status_code==200
     assert callback(pa,"complete").status_code==200
     assert callback(pa,"start").status_code==200
     assert client.get("/history.json",query_string={"token":a}).json["items"][0]["titleFooter"]=="Завершено"

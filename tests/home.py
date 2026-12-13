@@ -84,4 +84,16 @@ with tempfile.TemporaryDirectory() as d:
     assert any(i.get("title")=="Private saved" for i in ap)
     assert not any(i.get("title")=="Private saved" for i in bp)
     assert any(i.get("headline")=="Other user" for i in bp)
+    assert items[3]["label"]=="Каталог"
+    with server.database() as db:
+        db.execute("UPDATE watch_history SET state=2 WHERE owner_id=?",(owners["a"],))
+    fallback=client.get("/home.json",query_string={"token":a}).json["pages"][0]["items"][4]
+    assert fallback["titleHeader"]=="ХОЧУ ПОСМОТРЕТЬ" and fallback["headline"]=="Private saved"
+    with server.database() as db:
+        db.execute("DELETE FROM watchlist WHERE owner_id=?",(owners["a"],))
+    os.environ["TMDB_READ_TOKEN"]="mock-token"
+    with patch("server.recent_titles",return_value=[{"id":123,"title":"New release","year":"2026","image":""}]):
+        fallback=client.get("/home.json",query_string={"token":a}).json["pages"][0]["items"][4]
+        assert fallback["titleHeader"]=="НОВИНКА" and fallback["headline"]=="New release"
+    os.environ.pop("TMDB_READ_TOKEN",None)
     print("MSX START, MENU, KEYBOARD PLACEHOLDER AND PRIVATE CONTINUE LIST: PASS",flush=True)

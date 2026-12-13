@@ -1,4 +1,4 @@
-from recommendations import recent_titles, find_backdrop
+from recommendations import recent_titles, find_backdrop, discover_titles, normalized
 from flask import Flask, request, jsonify, g, has_request_context, send_from_directory, Response
 from series_metadata import parse_series
 from concurrent.futures import ThreadPoolExecutor
@@ -53,6 +53,8 @@ last_cleanup = {}
 metrics_lock = threading.Lock()
 started_at = time.monotonic()
 metrics = {"requests": 0, "http_2xx": 0, "http_3xx": 0, "http_4xx": 0, "http_5xx": 0}
+APP_VERSION = "2.2.0"
+UI_BUILD = "V9"
 API_TOKEN = os.environ.get("MSX_API_TOKEN", "")
 BASE_URL = os.environ.get("BASE_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "http://127.0.0.1:5000"
 if not BASE_URL.startswith(("http://", "https://")):
@@ -132,6 +134,7 @@ def save_details(movie_id, details):
 
 # Original line-art icons, served locally with no user credentials or external dependency.
 UI_ICONS = {
+    "catalog": '<rect x="8" y="8" width="20" height="20" rx="3"/><rect x="36" y="8" width="20" height="20" rx="3"/><rect x="8" y="36" width="20" height="20" rx="3"/><rect x="36" y="36" width="20" height="20" rx="3"/>',
     "search": '<circle cx="27" cy="27" r="13"/><path d="M37 37l13 13"/>',
     "new-releases": '<path d="M32 7l5.6 16.4L54 29l-16.4 5.6L32 51l-5.6-16.4L10 29l16.4-5.6z"/><path d="M51 7v12m-6-6h12"/>',
     "play-circle": '<circle cx="32" cy="32" r="23"/><path d="M26 20l18 12-18 12z"/>',
@@ -361,7 +364,7 @@ def require_token():
     g.access_token = token
     if request.endpoint == "diagnostic_status" and not is_admin:
         return jsonify({"error": "Forbidden"}), 403
-    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event", "watchlist_list", "watchlist_detail", "watchlist_add", "watchlist_remove", "new_releases", "new_release_detail", "new_release_save", "resolve_backdrop", "set_ui_theme"):
+    if g.owner_id != "legacy" and request.endpoint in ("input_handler", "search_film_details", "video_handler", "series_seasons", "series_episodes", "favorites_list", "favorite_detail", "favorite_add", "favorite_remove", "history_list", "history_clear", "playback_event", "watchlist_list", "watchlist_detail", "watchlist_add", "watchlist_remove", "new_releases", "new_release_detail", "new_release_save", "resolve_backdrop", "set_ui_theme", "catalog_view"):
         now = time.monotonic()
         with rate_lock:
             for uid, window in list(request_windows.items()):
@@ -602,6 +605,7 @@ def playback_properties(entry):
         db.execute("INSERT INTO playback_tickets(id,owner_id,catalog_key,metadata,created,expires) VALUES (?,?,?,?,?,?)", (ticket,g.owner_id,key,json.dumps(meta,ensure_ascii=False),now,now+86400))
     for trigger in ("start","complete"):
         props["trigger:"+trigger] = "execute:service:silent:" + action_url("/history/event",ticket=ticket,event=trigger)
+    props["trigger:98%"] = "shot:execute:service:silent:" + action_url("/history/event",ticket=ticket,event="complete")
     return props
 
 @app.route("/history/event", methods=["POST"])
@@ -840,7 +844,7 @@ def pair_action(name="init"):
 @app.route("/msx/start.json")
 def msx_start():
     parameter = "content:" + action_url("/home.json") if g.access_token or not API_TOKEN else pair_action()
-    return jsonify({"name":"Media Center","version":"2.1.0","parameter":parameter})
+    return jsonify({"name":"Media Center","version":APP_VERSION,"parameter":parameter})
 
 @app.route("/pair/plugin.html")
 def pair_plugin():
@@ -964,27 +968,46 @@ def home():
         tile("0,0,2,1","RU","search",keyboard_action()),
         tile("2,0,2,1","ENG","language",keyboard_action("en")),
         tile("4,0,4,1","Новинки","new-releases",screen("/new.json")),
-        tile("8,0,4,1","Продолжить","play-circle",screen("/continue.json") if API_TOKEN else screen("/new.json"))
+        tile("8,0,4,1","Каталог","catalog",screen("/catalog.json"))
     ]
     recent = None
     saved = []
+    candidate = None
+    watched = set()
     home_bg=ui_backdrop_url()
     if API_TOKEN:
         with database() as db:
             recent = db.execute("SELECT metadata FROM watch_history WHERE owner_id=? AND state=1 AND updated>? ORDER BY updated DESC LIMIT 1",(g.owner_id,time.time()-180*86400)).fetchone()
             saved = db.execute("SELECT id,metadata FROM watchlist WHERE owner_id=? ORDER BY added DESC,id DESC LIMIT 3",(g.owner_id,)).fetchall()
+            completed = db.execute("SELECT catalog_key,metadata FROM watch_history WHERE owner_id=? AND state=2",(g.owner_id,)).fetchall()
+            done_keys={key for key,raw in completed}
+            watched={(normalized(m.get("title")),str(m.get("year",""))[:4]) for key,raw in completed for m in [json.loads(raw)] if re.fullmatch(r"(?:19|20)\d{2}",str(m.get("year",""))[:4])}
+            if not recent:
+                for ident,key,raw in db.execute("SELECT id,catalog_key,metadata FROM watchlist WHERE owner_id=? ORDER BY added DESC,id DESC",(g.owner_id,)):
+                    m=json.loads(raw)
+                    if key not in done_keys and (normalized(m.get("title")),str(m.get("year",""))[:4]) not in watched:
+                        candidate=("ХОЧУ ПОСМОТРЕТЬ",m,screen(f"/watchlist/{ident}.json"))
+                        break
     if recent:
-        m = json.loads(recent[0])
+        m=json.loads(recent[0])
+        candidate=("ПРОДОЛЖИТЬ ПРОСМОТР",m,"content:"+action_url("/input",input=m["title"]))
+    elif candidate is None and os.getenv("TMDB_READ_TOKEN","").strip():
+        try:
+            for m in recent_titles("movie"):
+                if (normalized(m.get("title")),str(m.get("year",""))[:4]) not in watched:
+                    candidate=("НОВИНКА",m,screen(f"/new/movie/{m['id']}.json"))
+                    break
+        except Exception as exc:
+            logger.warning("Home recommendations unavailable: %s",type(exc).__name__)
+    if candidate:
+        label,m,dest=candidate
         home_bg=film_background(m["title"],m.get("year",""),m.get("backdrop",""))
-        items.append({"type":"default","layout":"0,1,6,4","color":"#172b42",
-                      "titleHeader":"ПРОДОЛЖИТЬ ПРОСМОТР","headline":m["title"],
-                      "text":"{txt:msx-white:"+((m.get("text") or "Продолжите с того места, где остановились.").replace("{","(").replace("}",")")[:170].rsplit(" ",1)[0]+"…" if len(m.get("text") or "")>170 else (m.get("text") or "Продолжите с того места, где остановились.").replace("{","(").replace("}",")"))+"}","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,
-                      "action":"content:" + action_url("/input",input=m["title"])})
+        description=(m.get("text") or "Откройте карточку фильма.").replace("{","(").replace("}",")")
+        if len(description)>170:
+            description=description[:170].rsplit(" ",1)[0]+"…"
+        items.append({"type":"default","layout":"0,1,6,4","color":"#172b42","titleHeader":label,"headline":m["title"],"text":"{txt:msx-white:"+description+"}","image":m.get("image",""),"imageWidth":2.67,"imageFiller":"fit","imageOverlay":0,"round":True,"action":dest})
     else:
-        items.append({"type":"default","layout":"0,1,6,4","color":"#24354a",
-                      "titleHeader":"MEDIA CENTER","headline":"Что посмотрим сегодня?",
-                      "text":"Откройте новинки или найдите фильм на вечер.",
-                      "action":screen("/new.json")})
+        items.append({"type":"default","layout":"0,1,6,4","color":"#24354a","titleHeader":"MEDIA CENTER","headline":"Что посмотрим сегодня?","text":"Откройте каталог или новинки.","action":screen("/catalog.json")})
     for n,(ident,raw) in enumerate(saved):
         m=json.loads(raw)
         items.append({"type":"separate","layout":f"{6+n*2},1,2,4","color":"#172b42",
@@ -1013,10 +1036,9 @@ def home():
             tile("9,5,3,1","Настройки","settings",screen("/preferences.json"))
         ])
     else:
-        items[3]=tile("8,0,4,1","Новые сериалы","", "content:"+action_url("/new.json",kind="tv"))
         items.extend([tile("0,5,6,1","Новые фильмы","", "content:"+action_url("/new.json",kind="movie")),
                       tile("6,5,6,1","Проверка телевизора","build",screen("/msx-test.json"))])
-    return jsonify({"type":"pages","headline":"Media Center","background":home_bg,"pages":[{"items":focus_style(items)}]})
+    return jsonify({"type":"pages","headline":"Media Center • "+UI_BUILD,"background":home_bg,"pages":[{"action":"settings:rounded_style:1","items":focus_style(items)}]})
 
 @app.route("/continue.json")
 def continue_list():
@@ -1376,3 +1398,41 @@ def after_request(response):
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="127.0.0.1", port=port)
+
+@app.route("/catalog.json")
+def catalog_view():
+    kind=request.args.get("kind","movie")
+    year=request.args.get("year","")
+    country=request.args.get("country","")
+    rating=request.args.get("rating","")
+    sort=request.args.get("sort","popularity")
+    page=request.args.get("page",1,type=int)
+    state=dict(kind=kind,year=year,country=country,rating=rating,sort=sort,page=page)
+    def dest(**updates):
+        return "content:"+action_url("/catalog.json",**dict(state,**updates))
+    def option(title,**updates):
+        return {"title":title,"action":dest(page=1,**updates)}
+    if not os.getenv("TMDB_READ_TOKEN","").strip():
+        return series_panel("Каталог • "+UI_BUILD,[{"title":"TMDB ещё не подключён"},{"title":"Поиск по названию","action":keyboard_action()},{"title":"Главное меню","action":"content:"+action_url("/home.json")}])
+    if request.args.get("view","filters")=="filters":
+        choices=[option("Показать фильмы",kind="movie",view="results"),option("Показать сериалы",kind="tv",view="results"),option("Сбросить фильтры",year="",rating="",country="",sort="popularity",view="filters")]
+        for value,label in [("","любой"),("2020","2020–2029"),("2010","2010–2019"),("2000","2000–2009"),("1990","1990–1999"),("1980","1980–1989")]:
+            choices.append(option("Год: "+label+(" ✓" if year==value else ""),year=value,view="filters"))
+        for value in ("","6","7","8","9"):
+            choices.append(option("Рейтинг: "+(value+"+" if value else "любой")+(" ✓" if rating==value else ""),rating=value,view="filters"))
+        for value,label in [("","любая"),("RU","Россия"),("US","США"),("GB","Великобритания"),("FR","Франция"),("DE","Германия"),("JP","Япония"),("KR","Южная Корея"),("IN","Индия"),("CN","Китай")]:
+            choices.append(option("Страна: "+label+(" ✓" if country==value else ""),country=value,view="filters"))
+        for value,label in [("popularity","Популярность"),("rating","Рейтинг"),("year","Год")]:
+            choices.append(option("Сортировка: "+label+(" ✓" if sort==value else ""),sort=value,view="filters"))
+        return series_panel("Каталог TMDB • "+UI_BUILD,choices)
+    try:
+        records,total=discover_titles(kind,year,country,rating,page,sort)
+    except Exception as exc:
+        logger.warning("Catalog unavailable: %s",type(exc).__name__)
+        return series_panel("Каталог недоступен",[{"title":"Вернуться к фильтрам","action":dest(view="filters")}])
+    items=[{"title":m["title"],"titleFooter":m["year"][:4]+" • "+m["rating"],"image":m["image"],"selection":poster_selection(m["title"],m["year"],m["backdrop"]),"action":"content:"+action_url("/input",input=m["title"])} for m in records]
+    # The catalog shows independent metadata; a title search does not certify source availability.
+    nav=[{"title":"Фильтры","action":dest(view="filters")}]
+    if page>1: nav.append({"title":"Предыдущая страница","action":dest(view="results",page=page-1)})
+    if page<total: nav.append({"title":"Следующая страница","action":dest(view="results",page=page+1)})
+    return jsonify({"type":"pages","headline":f"Каталог TMDB • {page}/{total} • "+UI_BUILD,"compress":True,"background":ui_backdrop_url(),"template":{"type":"separate","layout":"0,0,2,4","imageFiller":"fit","imageOverlay":0,"round":True,"color":"#202d3f"},"items":items or [{"title":"Нет результатов"}],"options":{"type":"list","caption":"Фильтры / Menu","template":{"type":"button","layout":"0,0,6,1"},"items":nav}})
