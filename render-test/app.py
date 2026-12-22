@@ -24,8 +24,9 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.2.1"
-CONTROL_HLS = "https://cdn.bitmovin.com/content/assets/sintel/hls/playlist.m3u8"
+VERSION = "1.2.2"
+CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
+CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
 FAILURES, JOBS = [], {}
 BRIDGE_RUNS = {}
@@ -155,8 +156,10 @@ def content():
         elif KEY_READY and CLIENT_READY and used < RUN_LIMIT:
             items.append(tile("Render напрямую", "Контрольный тест",
                               "content:" + protected_url("prepare-" + secrets.token_urlsafe(16) + ".json"),"6,0,6,3"))
-    items.append(tile("Контрольный HLS", "Bitmovin • без TinyFish", "video:resolve:" + protected_url("control.json"),
+    items.append(tile("Контрольный HLS", "Синтел • Gcore", "video:resolve:" + protected_url("control.json"),
                       "0,3,6,3", playerLabel="Синтел — контрольный HLS"))
+    items.append(tile("Контрольный HLS 2", "Big Buck Bunny • Mux", "video:resolve:" + protected_url("control-bunny.json"),
+                      "6,3,6,3", playerLabel="Big Buck Bunny — контрольный HLS"))
     return page("Синтел — v" + VERSION, items,
                 f"Открытая лицензия CC BY 3.0. Запусков: {used}/{RUN_LIMIT}.")
 
@@ -331,10 +334,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(content(), head=head)
         if action == "bridge.json":
             return self.reply(bridge_menu(),head=head)
-        if action == "control.json":
+        if action in ("control.json", "control-bunny.json"):
             if not head:
-                print("MSX_RESOLVE control_bitmovin",flush=True)
-            return self.reply({"url":CONTROL_HLS},head=head)
+                print("MSX_RESOLVE control_" + ("gcore" if action == "control.json" else "mux"),flush=True)
+            return self.reply({"url":CONTROL_HLS if action == "control.json" else CONTROL_BUNNY},head=head)
         match = re.fullmatch(r"prepare-([A-Za-z0-9_-]{22})\.json", action)
         if match:
             return self.reply(prepare(match[1], head), head=head)
