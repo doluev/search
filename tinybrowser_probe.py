@@ -181,21 +181,22 @@ def visible_text(page) -> str:
     return "\n".join(texts)
 
 
-def video_observation(page) -> tuple[float, bool]:
-    longest_time, film_video = 0.0, False
+def video_observation(page) -> tuple[float, bool, list]:
+    longest_time, film_video, states = 0.0, False, []
     for frame in page.frames:
         try:
             items = frame.locator("video").evaluate_all("""vs => vs.map(v => ({
                 duration: Number.isFinite(v.duration) ? v.duration : 0,
-                time: v.currentTime, width: v.videoWidth, height: v.videoHeight
+                time: v.currentTime, width: v.videoWidth, height: v.videoHeight, paused: v.paused, ready: v.readyState, error: v.error ? v.error.code : null
             }))""")
+            states.extend(items[:8])
             for v in items:
                 if MIN_SECONDS <= v.get("duration", 0) <= MAX_SECONDS:
                     film_video = film_video or bool(v.get("width") and v.get("height"))
                     longest_time = max(longest_time, float(v.get("time", 0)))
         except Exception:
             pass
-    return longest_time, film_video
+    return longest_time, film_video, states[:12]
 
 
 def scrape_open_film(url: str = FILM, *, max_wait: int = 170) -> dict:
@@ -207,19 +208,47 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170) -> dict:
         raise ProbeError("Missing TINYFISH_API_KEY")
     manifests: dict[str, Manifest] = {}
     pending = []
+    network_events = []
     result = {"country": COUNTRY, "title": "Sintel (2010)", "links": [], "capture_verified": False,
               "playback_seconds": 0.0, "film_video_dimensions": False, "player_error": None,
-              "unconfirmed_candidates": [], "manifest_count": 0}
+              "unconfirmed_candidates": [], "manifest_count": 0, "network_events": [],
+              "variant_probe": None, "final_video_states": []}
     with remote_browser(key) as ctx:
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         verify_country(page)
+        # Collect only redacted HLS/media outcomes, without cookies, URLs, query strings.
+        def kind(req):
+            path = urlsplit(req.url).path.lower()
+            if ".m3u8" in req.url.lower():
+                return "manifest"
+            if path.endswith((".ts", ".m4s", ".mp4", ".aac", ".webm")) or req.resource_type == "media":
+                return "media"
+            return None
+
+        def net_event(req, status):
+            k = kind(req)
+            if not k or len(network_events) >= 60:
+                return
+            item = {"kind": k, "host": urlsplit(req.url).hostname, "status": status}
+            network_events.append(item)
+            print("NETWORK " + json.dumps(item), flush=True)
+
+        def failed(req):
+            failure = req.failure or "FAILED"
+            net_event(req, failure if re.fullmatch(r"(?:net::)?ERR_[A-Z0-9_]+", failure) else "FAILED")
+
+        def response_seen(response):
+            net_event(response.request, response.status)
+
+        page.on("requestfailed", failed)
+        page.on("response", response_seen)
         # Listen before navigating to the film; keep reference to finished HLS requests.
         def finished(req):
             try:
                 if len(pending) >= 80:
                     return
                 response = req.response()
-                if response and response.ok and (".m3u8" in urlsplit(req.url).path.lower() or
+                if response and response.ok and (".m3u8" in req.url.lower() or
                     "mpegurl" in response.headers.get("content-type", "").lower()):
                     pending.append(response)
             except Exception:
@@ -231,8 +260,11 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170) -> dict:
         if not re.search(r"синтел|sintel", page.title(), re.I):
             raise ProbeError("Film identity not verified")
         start = time.monotonic()
-        watch_clicked = audio_selected = play_clicked = False
+        watch_clicked = audio_selected = False
         play_tries = 0
+        last_play = -100.0
+        last_snapshot = -100.0
+        variant_probed = False
         while time.monotonic() - start < max_wait:
             # Process only already completed manifest responses, never download segments.
             while pending:
@@ -241,10 +273,52 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170) -> dict:
                     size = response.headers.get("content-length")
                     if size is not None and int(size) > MAX_MANIFEST:
                         continue
-                    m = parse_manifest(response.url, response.body())
+                    raw = response.body()
+                    m = parse_manifest(response.url, raw)
                     if m and len(manifests) < 80:
                         manifests[m.url] = m
-                        print(f"MANIFEST kind={m.kind} seconds={m.seconds:.1f}", flush=True)
+                        print(f"MANIFEST kind={m.kind} seconds={m.seconds:.1f} variants={len(m.variants)} host={urlsplit(m.url).hostname}", flush=True)
+                        # One normal, CORS-respecting browser request for metadata of a
+                        # listed master variant. No fragment/media download, no URL guessing.
+                        if m.kind == "master" and not variant_probed and m.variants:
+                            variant_probed = True
+                            try:
+                                variant = m.variants[0]
+                                frame = response.request.frame
+                                info = frame.evaluate("""async (url) => {
+                                  const c = new AbortController();
+                                  const timeout = setTimeout(() => c.abort(), 15000);
+                                  try {
+                                    const r = await fetch(url, {signal:c.signal, credentials:'same-origin', redirect:'error'});
+                                    if (!r.ok) return {status:r.status};
+                                    const reader = r.body.getReader(); let total = 0, chunks = [];
+                                    while (true) {
+                                      const {done,value} = await reader.read(); if(done) break;
+                                      total += value.length;
+                                      if(total > 1048576) { await reader.cancel(); return {status:r.status,tooLarge:true}; }
+                                      chunks.push(value);
+                                    }
+                                    const bytes = new Uint8Array(total); let offset=0;
+                                    for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+                                    return {status:r.status, text:new TextDecoder().decode(bytes)};
+                                  } catch(e) { return {error:e.name}; }
+                                  finally {clearTimeout(timeout);}
+                                }""", variant)
+                                result["variant_probe"] = {k:v for k,v in info.items() if k != "text"}
+                                child = parse_manifest(variant, info.get("text", "").encode())
+                                if child:
+                                    manifests[child.url] = child
+                                    result["variant_probe"]["kind"] = child.kind
+                                    result["variant_probe"]["seconds"] = child.seconds
+                                print("VARIANT_PROBE " + json.dumps(result["variant_probe"]), flush=True)
+                            except Exception as exc:
+                                result["variant_probe"] = {"error": type(exc).__name__}
+                                print("VARIANT_PROBE " + json.dumps(result["variant_probe"]), flush=True)
+                    elif raw.lstrip().startswith(b"#EXTM3U"):
+                        # Count duration for diagnostic distinction from short ads, without publishing the URL.
+                        durations = re.findall(rb"(?m)^#EXTINF:([0-9.]+)", raw)
+                        seconds = sum(float(v) for v in durations[:10000])
+                        print(f"MANIFEST_UNCLASSIFIED seconds={seconds:.1f} segments={len(durations)} host={urlsplit(response.url).hostname}", flush=True)
                 except Exception:
                     pass
             txt = visible_text(page).lower()
@@ -262,12 +336,19 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170) -> dict:
                         audio_selected = True
                         print("ORIGINAL_AUDIO_SELECTED", flush=True)
                         break
-            if not play_clicked and play_tries < 3:
+            elapsed = time.monotonic() - start
+            observed, frames, states = video_observation(page)
+            if elapsed - last_snapshot >= 25:
+                last_snapshot = elapsed
+                known_ui = [word for word in ("восстанавливаем соединение", "не удалось загрузить видео", "fragloadtimeout", "реклама", "пропустить", "оригинал", "войти", "авторизация", "смотреть") if word in txt]
+                print("PLAYER_STATE " + json.dumps({"elapsed":round(elapsed), "ui":known_ui, "video":states}, ensure_ascii=False), flush=True)
+            if play_tries < 3 and elapsed - last_play >= 25 and not any(not v.get("paused", True) for v in states):
+                play_clicked = False
                 for frame in page.frames:
                     if click_exact(frame, ("Play", "Воспроизвести", "Play video")):
                         play_clicked = True
                         break
-                    for selector in (".vjs-big-play-button", ".plyr__control--overlaid", ".jw-icon-playback", "button[aria-label='Play']", "video[controls]"):
+                    for selector in (".vjs-big-play-button", ".plyr__control--overlaid", ".jw-icon-playback[aria-label='Play']", "button[aria-label='Play']", "video[controls]"):
                         try:
                             locator = frame.locator(selector)
                             if locator.count() == 1 and locator.is_visible():
@@ -280,8 +361,9 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170) -> dict:
                         break
                 if play_clicked:
                     play_tries += 1
+                    last_play = elapsed
                     print("PLAY_CLICKED", flush=True)
-            observed, frames = video_observation(page)
+            result["final_video_states"] = states
             result["playback_seconds"] = max(result["playback_seconds"], observed)
             result["film_video_dimensions"] = result["film_video_dimensions"] or frames
             result["links"] = choose_playlists(manifests)
@@ -299,6 +381,7 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170) -> dict:
             result["unconfirmed_candidates"] = result["links"]
             result["links"] = []
         result["manifest_count"] = len(manifests)
+        result["network_events"] = network_events
     return result
 
 
@@ -313,7 +396,7 @@ def main() -> int:
         output.write_text(json.dumps({"status": "failed", "reason": reason}), encoding="utf-8")
         return 2
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    report = {k: v for k, v in result.items() if k not in ("links", "unconfirmed_candidates")}
+    report = {k: v for k, v in result.items() if k not in ("links", "unconfirmed_candidates", "network_events")}
     report["candidate_count"] = len(result["unconfirmed_candidates"])
     report["captured_links"] = len(result["links"])
     print("RESULT=" + json.dumps(report, ensure_ascii=False), flush=True)
