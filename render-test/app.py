@@ -1,14 +1,33 @@
-"""One-title temporary MSX playback test, no browser automation or video proxy.
-Candidate URLs and access token are supplied only in Render environment variables.
-"""
+"""PIN-gated, on-demand playback test of CC BY 3.0 film Sintel; no media proxy."""
 import hmac
+import importlib.util
 import json
 import os
+import re
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
+from tinybrowser_probe import scrape_open_film
+
+TOKEN = os.environ.get("MSX_TEST_TOKEN", "")
+PIN = os.environ.get("MSX_TEST_PIN", "")
+BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:10000").rstrip("/")
+EXPIRY = int(os.environ.get("MSX_TEST_EXPIRES_AT", "0"))
+if len(TOKEN) < 20 or not EXPIRY:
+    raise SystemExit("Missing test access configuration")
+PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
+KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
+CLIENT_READY = importlib.util.find_spec("playwright") is not None
+VERSION = "1.1.0"
+PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
+FAILURES, JOBS = [], {}
+RUN_LIMIT = 4
+HOLD_SECONDS = 45
+MAX_LINK_AGE = 100
+MAX_CAPTURE_WAIT = 90
 
 def valid_hls(raw):
     p = urlsplit(raw)
@@ -16,24 +35,122 @@ def valid_hls(raw):
         raise ValueError("Invalid HLS URL")
     return raw
 
+def tile(title, footer, action, layout="0,0,6,3", **kwargs):
+    return {"layout": layout, "title": title, "titleFooter": footer, "action": action, **kwargs}
 
-TOKEN = os.environ.get("MSX_TEST_TOKEN", "")
-PIN = os.environ.get("MSX_TEST_PIN", "")
-BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:10000").rstrip("/")
-EXPIRY = int(os.environ.get("MSX_TEST_EXPIRES_AT", "0"))
-LINKS = [valid_hls(os.environ[k]) for k in ("SINTEL_MASTER", "SINTEL_VARIANT")]
-if len(TOKEN) < 20 or not EXPIRY:
-    raise SystemExit("Missing test access configuration")
-PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
-PIN_LOCK = threading.Lock()
-FAILURES = []
+def page(headline, items, hint=""):
+    return {"type": "pages", "headline": headline, "hint": hint, "flag": "sintel-live",
+            "template": {"type": "default", "layout": "0,0,6,3"}, "items": items}
 
+def protected_url(endpoint):
+    return BASE + "/t/" + TOKEN + "/" + endpoint
+
+def status_url(job_id):
+    return protected_url("job-" + job_id + ".json") + "?r=" + secrets.token_hex(4)
+
+def content():
+    if not KEY_READY:
+        return page("Синтел — v" + VERSION, [], "Нужно добавить TINYFISH_API_KEY в Render")
+    if not CLIENT_READY:
+        return page("Синтел — v" + VERSION, [], "Клиент Playwright не установлен")
+    with JOB_LOCK:
+        used = len(JOBS)
+        active = next((j for j in JOBS.values() if j["running"]), None)
+        if active:
+            return page("Синтел — v" + VERSION, [tile("Текущая сессия", "Проверить её готовность",
+                "content:" + status_url(active["id"]))])
+        items = []
+        if used < RUN_LIMIT:
+            items.append(tile("Получить свежую ссылку", "TinyBrowser KZ • один запуск",
+                              "content:" + protected_url("prepare-" + secrets.token_urlsafe(16) + ".json")))
+    return page("Синтел — v" + VERSION, items,
+                f"Открытая лицензия CC BY 3.0. Запусков: {used}/{RUN_LIMIT}.")
+
+def run_capture(job_id):
+    def captured(candidates):
+        clean = []
+        for candidate in candidates[:4]:
+            try:
+                url = valid_hls(candidate["url"])
+                kind = candidate["kind"]
+                if kind in ("master", "film-length-vod"):
+                    clean.append({"url": url, "kind": kind})
+            except (KeyError, ValueError, TypeError):
+                continue
+        if not clean:
+            return
+        with JOB_LOCK:
+            JOBS[job_id].update(state="ready", links=clean, captured=time.time())
+        print("LIVE_CAPTURE_READY count=" + str(len(clean)), flush=True)
+    try:
+        # Keep the originating browser alive briefly, without relaying media.
+        scrape_open_film(max_wait=MAX_CAPTURE_WAIT, on_capture=captured, hold_seconds=HOLD_SECONDS)
+    except Exception as exc:
+        # Never log Playwright exceptions: they may contain secret URLs.
+        print("LIVE_CAPTURE_ERROR " + type(exc).__name__, flush=True)
+    finally:
+        with JOB_LOCK:
+            job = JOBS[job_id]
+            job["running"] = False
+            if job["state"] != "ready":
+                job["state"] = "failed"
+        print("LIVE_CAPTURE_FINISHED", flush=True)
+
+def prepare(job_id, head=False):
+    if not KEY_READY or not CLIENT_READY:
+        return content()
+    with JOB_LOCK:
+        if job_id in JOBS:
+            return job_page(job_id)
+        active = next((j for j in JOBS.values() if j["running"]), None)
+        if active:
+            return job_page(active["id"])
+        if len(JOBS) >= RUN_LIMIT:
+            return page("Лимит тестовых запусков исчерпан", [], "Не расходуем дополнительные кредиты")
+        if head:
+            return page("Синтел", [], "Запуск только по GET")
+        JOBS[job_id] = {"id": job_id, "state": "running", "running": True, "started": time.time()}
+        threading.Thread(target=run_capture, args=(job_id,), daemon=True).start()
+    return job_page(job_id)
+
+def job_page(job_id):
+    with JOB_LOCK:
+        job = JOBS.get(job_id, {}).copy()
+    if not job:
+        return page("Сессия не найдена", [tile("В меню", "", "content:" + protected_url("content.json"))])
+    reload_action = "replace:content:sintel-live:" + status_url(job_id)
+    if job["state"] == "running":
+        elapsed = max(0, int(time.time() - job["started"]))
+        return page("Получаем свежую HLS-ссылку", [tile("Проверить готовность", f"Прошло {elapsed} сек.", reload_action)],
+                    "Подожди несколько секунд и нажми OK. Повторный запрос не создаёт браузер.")
+    if job["state"] == "ready":
+        age = max(0, int(time.time() - job["captured"]))
+        if age <= MAX_LINK_AGE:
+            items = []
+            for n, link in enumerate(job["links"][:2]):
+                name = "Master HLS" if link["kind"] == "master" else "Variant HLS"
+                items.append(tile(name, "Свежая ссылка • прямая передача",
+                    "video:resolve:" + protected_url(f"resolve-{job_id}-{n}.json"),
+                    layout=f"{6*n},0,6,3", playerLabel="Синтел — " + name))
+            items.append(tile("В меню", "Повторный тест", "content:" + protected_url("content.json"), "0,3,6,2"))
+            alive = "браузер ещё открыт" if job["running"] else "браузер уже закрыт"
+            return page("Готово — Синтел", items, f"Получено {age} сек. назад • {alive}. Запусти сразу.")
+        return page("Ссылка больше не свежая", [tile("В меню", "Новый запуск по кнопке", "content:" + protected_url("content.json"))])
+    return page("Свежая ссылка не найдена", [tile("В меню", "Повторить вручную", "content:" + protected_url("content.json"))],
+                "Браузер завершён. Проверь доступность источника.")
+
+def resolve(job_id, index):
+    with JOB_LOCK:
+        job = JOBS.get(job_id)
+        if not job or job["state"] != "ready" or time.time()-job["captured"] > MAX_LINK_AGE:
+            return {"error": "Ссылка устарела. Запусти новый тест."}
+        if not 0 <= index < len(job["links"]):
+            return {"error": "Нет такого варианта"}
+        return {"url": job["links"][index]["url"]}
 
 def input_result(message):
     return {"headline": "Синтел — HLS тест", "hint": message,
-            "template": {"type": "separate", "layout": "0,0,8,2"},
-            "items": []}
-
+            "template": {"type": "separate", "layout": "0,0,8,2"}, "items": []}
 
 def unlock(value, head=False):
     if not PIN_ENABLED:
@@ -53,34 +170,16 @@ def unlock(value, head=False):
     result["template"]["decompress"] = True
     return result
 
-
 def entry():
-    return {
-        "type": "pages", "headline": "Синтел — TinyBrowser KZ",
+    return {"type": "pages", "headline": "Синтел — TinyBrowser KZ • " + VERSION,
         "template": {"type": "button", "layout": "0,0,6,3"},
         "items": [{"icon": "password", "label": "Ввести код",
                    "action": "content:request:interaction:" + BASE +
-                   "/msx/unlock?input={INPUT}|secret:8|en|Код доступа к тесту@https://msx.benzac.de/interaction/input.html"}],
-    }
-
-
-def content():
-    return {
-        "type": "pages",
-        "headline": "Синтел (2010) — HLS тест",
-        "template": {"type": "default", "layout": "0,0,6,3"},
-        "items": [
-            {"layout": "0,0,6,3", "title": "Master HLS", "titleFooter": "3 варианта качества • авто", "text": "Казахстан, TinyBrowser • CC BY 3.0", "action": "video:" + LINKS[0], "playerLabel": "Синтел — master"},
-            {"layout": "6,0,6,3", "title": "Variant HLS", "titleFooter": "14:48 • фиксированное качество", "text": "Казахстан, TinyBrowser • CC BY 3.0", "action": "video:" + LINKS[1], "playerLabel": "Синтел — variant"},
-        ],
-    }
-
+                   "/msx/unlock?input={INPUT}|secret:8|en|Код доступа к тесту@https://msx.benzac.de/interaction/input.html"}]}
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        # Do not log bearer capability paths or temporary HLS URLs.
         pass
-
     def reply(self, body, status=200, head=False):
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -96,42 +195,49 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         if not head:
             self.wfile.write(raw)
-
     def handle_get(self, head=False):
         url = urlsplit(self.path)
         path = url.path
         if path == "/healthz":
-            return self.reply({"status":"ok", "mode":"sintel-two-hls-candidates", "active":time.time()<EXPIRY}, head=head)
+            return self.reply({"status":"ok", "mode":"sintel-live-hls", "version":VERSION,
+                "active":time.time()<EXPIRY, "browser_key_configured":KEY_READY, "playwright_installed":CLIENT_READY}, head=head)
         if path in ("/", "/msx/start.json", "/msx/entry.json", "/msx/unlock"):
             if time.time() >= EXPIRY:
                 return self.reply({"error":"Test expired"}, 410, head)
             if path in ("/", "/msx/start.json"):
-                return self.reply({"name":"Синтел • TinyBrowser KZ", "version":"1.0.1",
-                                   "parameter":"content:" + BASE + "/msx/entry.json"}, head=head)
+                return self.reply({"name":"Синтел • TinyBrowser KZ", "version":VERSION,
+                    "parameter":"content:" + BASE + "/msx/entry.json"}, head=head)
             if path == "/msx/entry.json":
                 return self.reply(entry(), head=head)
             return self.reply(unlock(parse_qs(url.query).get("input", [""])[0], head), head=head)
         parts = path.split("/")
-        if len(parts) != 4 or parts[1] != "t" or not hmac.compare_digest(parts[2], TOKEN):
+        if len(parts) != 4 or parts[1] != "t" or not parts[2].isascii() or not hmac.compare_digest(parts[2], TOKEN):
             return self.reply({"error":"Not found"}, 404, head)
         if time.time() >= EXPIRY:
             return self.reply({"error":"Test expired"}, 410, head)
-        if parts[3] == "start.json":
-            return self.reply({"name":"Синтел • TinyBrowser KZ", "version":"1.0.0", "parameter":"content:" + BASE + "/t/" + TOKEN + "/content.json"}, head=head)
-        if parts[3] == "content.json":
+        action = parts[3]
+        if action == "start.json":
+            return self.reply({"name":"Синтел • TinyBrowser KZ", "version":VERSION,
+                               "parameter":"content:" + protected_url("content.json")}, head=head)
+        if action == "content.json":
             return self.reply(content(), head=head)
+        match = re.fullmatch(r"prepare-([A-Za-z0-9_-]{22})\.json", action)
+        if match:
+            return self.reply(prepare(match[1], head), head=head)
+        match = re.fullmatch(r"job-([A-Za-z0-9_-]{22})\.json", action)
+        if match:
+            return self.reply(job_page(match[1]), head=head)
+        match = re.fullmatch(r"resolve-([A-Za-z0-9_-]{22})-([01])\.json", action)
+        if match:
+            return self.reply(resolve(match[1], int(match[2])), head=head)
         return self.reply({"error":"Not found"}, 404, head)
-
     def do_GET(self):
         self.handle_get()
-
     def do_HEAD(self):
         self.handle_get(head=True)
-
     def do_OPTIONS(self):
         return self.reply({}, 200, True)
 
-
 if __name__ == "__main__":
-    print("MSX Sintel test server ready (direct HLS, no proxy)", flush=True)
+    print("MSX Sintel live test v1.1.0 (direct HLS, no relay)", flush=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()
