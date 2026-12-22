@@ -742,6 +742,20 @@ def scrape_movie_async(url, movie_id):
     title = "Фильм"
 
     try:
+        # Experimental, explicitly enabled and restricted to the verified CC BY
+        # 3.0 test film. Do not silently route other films or fallback to paid CDP.
+        if os.environ.get("MSX_TINYBROWSER_SINTEL_PROBE") == "1":
+            from tinybrowser_probe import FILM, scrape_open_film
+            if url == FILM:
+                result = scrape_open_film(url)
+                if result["capture_verified"] and result["playback_seconds"] >= 3:
+                    set_status(movie_id, "completed", {"title": result["title"], "links": result["links"]})
+                    logger.info("[TINYBROWSER] Verified open-film playback and playlist (%s links)", len(result["links"]))
+                else:
+                    set_status(movie_id, "failed")
+                    logger.warning("[TINYBROWSER] Open-film playback not verified; no links cached")
+                return
+
         with sync_playwright() as p:
             browser = p.chromium.launch(
                 headless=True,
