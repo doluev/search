@@ -24,7 +24,8 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.2.0"
+VERSION = "1.2.1"
+CONTROL_HLS = "https://cdn.bitmovin.com/content/assets/sintel/hls/playlist.m3u8"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
 FAILURES, JOBS = [], {}
 BRIDGE_RUNS = {}
@@ -154,6 +155,8 @@ def content():
         elif KEY_READY and CLIENT_READY and used < RUN_LIMIT:
             items.append(tile("Render напрямую", "Контрольный тест",
                               "content:" + protected_url("prepare-" + secrets.token_urlsafe(16) + ".json"),"6,0,6,3"))
+    items.append(tile("Контрольный HLS", "Bitmovin • без TinyFish", "video:resolve:" + protected_url("control.json"),
+                      "0,3,6,3", playerLabel="Синтел — контрольный HLS"))
     return page("Синтел — v" + VERSION, items,
                 f"Открытая лицензия CC BY 3.0. Запусков: {used}/{RUN_LIMIT}.")
 
@@ -247,7 +250,10 @@ def resolve(job_id, index):
             return {"error": "Ссылка устарела. Запусти новый тест."}
         if not 0 <= index < len(job["links"]):
             return {"error": "Нет такого варианта"}
-        return {"url": job["links"][index]["url"]}
+        item = job["links"][index]
+        print("MSX_RESOLVE " + json.dumps({"kind":item["kind"],"age_s":round(time.time()-job["captured"],1),
+            "browser_open":job["running"],"via":job.get("via","render")}),flush=True)
+        return {"url": item["url"]}
 
 def input_result(message):
     return {"headline": "Синтел — HLS тест", "hint": message,
@@ -325,6 +331,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(content(), head=head)
         if action == "bridge.json":
             return self.reply(bridge_menu(),head=head)
+        if action == "control.json":
+            if not head:
+                print("MSX_RESOLVE control_bitmovin",flush=True)
+            return self.reply({"url":CONTROL_HLS},head=head)
         match = re.fullmatch(r"prepare-([A-Za-z0-9_-]{22})\.json", action)
         if match:
             return self.reply(prepare(match[1], head), head=head)
