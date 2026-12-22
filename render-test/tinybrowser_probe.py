@@ -161,9 +161,7 @@ def verify_country(page) -> None:
 
 def click_exact(frame, labels: tuple[str, ...]) -> bool:
     for label in labels:
-        for locator in (frame.get_by_role("button", name=label, exact=True),
-                        frame.get_by_role("link", name=label, exact=True),
-                        frame.get_by_text(label, exact=True)):
+        for locator in (frame.get_by_role("button", name=label, exact=True), frame.get_by_text(label, exact=True)):
             try:
                 if locator.count() == 1 and locator.is_visible():
                     locator.click(timeout=2000)
@@ -171,33 +169,6 @@ def click_exact(frame, labels: tuple[str, ...]) -> bool:
             except Exception:
                 pass
     return False
-
-
-def page_diagnostics(page, ctx):
-    """Redacted structural observations only; never log hrefs or page text."""
-    hosts = []
-    for frame in page.frames[:12]:
-        try:
-            hosts.append(urlsplit(frame.url).hostname or "(blank)")
-        except ValueError:
-            hosts.append("(unknown)")
-    try:
-        dom = page.evaluate("""() => {
-          const visible = el => !!(el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
-          const watch = [...document.querySelectorAll('button,a,[role=button]')].filter(el =>
-            /^смотреть$/i.test((el.innerText || el.textContent || '').trim()) && visible(el));
-          const frames = [...document.querySelectorAll('iframe')];
-          return {ready:document.readyState, watchControls:watch.map(el=>({
-            tag:el.tagName, href:!el.hasAttribute('href')?'none':
-              el.getAttribute('href').startsWith('#')?'anchor':'link'
-          })).slice(0,8), iframeElements:frames.length,
-          iframeWithSrc:frames.filter(el=>el.getAttribute('src')).length,
-          iframeWithLazySrc:frames.filter(el=>el.getAttribute('data-src')).length,
-          scrollY:Math.round(window.scrollY), bodyLength:(document.body?.innerText || '').length};
-        }""")
-    except Exception as exc:
-        dom = {"diagnosticError": type(exc).__name__}
-    return {"frameHosts": hosts, "pageCount": len(ctx.pages), **dom}
 
 
 def visible_text(page) -> str:
@@ -268,26 +239,12 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
             network_events.append(item)
             print("NETWORK " + json.dumps(item), flush=True)
 
-        nonmedia_failures = set()
-        def nonmedia(req, status):
-            if kind(req) or req.resource_type not in ("document", "script", "xhr", "fetch"):
-                return
-            host = urlsplit(req.url).hostname
-            stamp = (req.resource_type, host, status)
-            if len(nonmedia_failures) < 30 and stamp not in nonmedia_failures:
-                nonmedia_failures.add(stamp)
-                print("RESOURCE_FAILURE " + json.dumps({"kind":req.resource_type,"host":host,"status":status}),flush=True)
-
         def failed(req):
             failure = req.failure or "FAILED"
-            failure = failure if re.fullmatch(r"(?:net::)?ERR_[A-Z0-9_]+", failure) else "FAILED"
-            net_event(req, failure)
-            nonmedia(req, failure)
+            net_event(req, failure if re.fullmatch(r"(?:net::)?ERR_[A-Z0-9_]+", failure) else "FAILED")
 
         def response_seen(response):
             net_event(response.request, response.status)
-            if response.status >= 400:
-                nonmedia(response.request, response.status)
 
         page.on("requestfailed", failed)
         page.on("response", response_seen)
@@ -308,13 +265,9 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
             raise ProbeError("Film page unavailable or redirected")
         if not re.search(r"синтел|sintel", page.title(), re.I):
             raise ProbeError("Film identity not verified")
-        print("FILM_DOM " + json.dumps(page_diagnostics(page, ctx)), flush=True)
         progress("film_loaded")
         start = time.monotonic()
         watch_clicked = audio_selected = False
-        watch_retry = False
-        watch_at = -100.0
-        frame_reported = False
         play_tries = 0
         last_play = -100.0
         last_snapshot = -100.0
@@ -332,7 +285,6 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
                     if m and len(manifests) < 80:
                         manifests[m.url] = m
                         print(f"MANIFEST kind={m.kind} seconds={m.seconds:.1f} variants={len(m.variants)} host={urlsplit(m.url).hostname}", flush=True)
-                        progress("manifest_seen")
                         # One normal, CORS-respecting browser request for metadata of a
                         # listed master variant. No fragment/media download, no URL guessing.
                         if m.kind == "master" and not variant_probed and m.variants:
@@ -384,33 +336,21 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
             if not watch_clicked:
                 watch_clicked = click_exact(page.main_frame, ("СМОТРЕТЬ", "Смотреть"))
                 if watch_clicked:
-                    watch_at = time.monotonic() - start
-                    print("WATCH_CLICKED " + json.dumps(page_diagnostics(page, ctx)), flush=True)
+                    print("WATCH_CLICKED", flush=True)
                     progress("watch_clicked")
-            elif (not watch_retry and time.monotonic()-start-watch_at >= 18
-                  and len(page.frames) == 1 and not manifests and "смотреть" in txt):
-                # Retry once only if there still is no player frame or HLS,
-                # and the very same visible normal watch control remains.
-                watch_retry = True
-                if click_exact(page.main_frame, ("СМОТРЕТЬ", "Смотреть")):
-                    print("WATCH_RETRY " + json.dumps(page_diagnostics(page, ctx)), flush=True)
-                    progress("watch_retry")
-            if len(page.frames) > 1 and not frame_reported:
-                frame_reported = True
-                progress("player_frame")
             if not audio_selected:
                 for frame in page.frames:
                     if click_exact(frame, ("Оригинал (ENG)", "Оригинал ENG", "Оригинал")):
                         audio_selected = True
                         print("ORIGINAL_AUDIO_SELECTED", flush=True)
+                        progress("audio_selected")
                         break
             elapsed = time.monotonic() - start
             observed, frames, states = video_observation(page)
             if elapsed - last_snapshot >= 25:
                 last_snapshot = elapsed
                 known_ui = [word for word in ("восстанавливаем соединение", "не удалось загрузить видео", "fragloadtimeout", "реклама", "пропустить", "оригинал", "войти", "авторизация", "смотреть") if word in txt]
-                print("PLAYER_STATE " + json.dumps({"elapsed":round(elapsed), "ui":known_ui, "video":states,
-                      "structure":page_diagnostics(page, ctx)}, ensure_ascii=False), flush=True)
+                print("PLAYER_STATE " + json.dumps({"elapsed":round(elapsed), "ui":known_ui, "video":states}, ensure_ascii=False), flush=True)
             if play_tries < 3 and elapsed - last_play >= 25 and not any(not v.get("paused", True) for v in states):
                 play_clicked = False
                 for frame in page.frames:
@@ -432,23 +372,17 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
                     play_tries += 1
                     last_play = elapsed
                     print("PLAY_CLICKED", flush=True)
+                    progress("play_clicked")
             result["final_video_states"] = states
             result["playback_seconds"] = max(result["playback_seconds"], observed)
             result["film_video_dimensions"] = result["film_video_dimensions"] or frames
             result["links"] = choose_playlists(manifests)
-            # Interactive test: deliver the observed film-length VOD candidate
-            # immediately, even if a decoder has not yet started in Chromium.
-            # Identity is already checked by the fixed film page; actual video
-            # identity/playability remains unconfirmed until the TV plays it.
             if on_capture and result["links"]:
-                candidates = [
-                    {"url": u, "kind": manifests[u].kind,
-                     "seconds": manifests[u].seconds, "variants": len(manifests[u].variants)}
-                    for u in result["links"]
-                ]
-                on_capture(candidates)
-                # Keep the originating session briefly alive during the test.
-                # No relay/proxy, segment downloads or credentials sent to MSX.
+                # Preserve the successful CI control sequence and deliver candidates
+                # only once a film-length HLS VOD has actually been observed.
+                on_capture([{"url": u, "kind": manifests[u].kind,
+                             "seconds": manifests[u].seconds, "variants": len(manifests[u].variants)}
+                            for u in result["links"]])
                 if hold_seconds:
                     page.wait_for_timeout(hold_seconds * 1000)
                 break
