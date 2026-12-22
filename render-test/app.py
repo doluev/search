@@ -21,13 +21,23 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
 FAILURES, JOBS = [], {}
 RUN_LIMIT = 4
 HOLD_SECONDS = 45
 MAX_LINK_AGE = 100
-MAX_CAPTURE_WAIT = 90
+MAX_CAPTURE_WAIT = 150
+STAGES = {
+    "session_start": "Создаём браузер TinyFish",
+    "country_check": "Проверяем казахстанский IP",
+    "film_loading": "Открываем страницу фильма",
+    "film_loaded": "Страница загружена",
+    "watch_clicked": "Нажали Смотреть; ждём плеер",
+    "watch_retry": "Повторно нажали Смотреть",
+    "player_frame": "Появился фрейм; ждём HLS",
+    "manifest_seen": "Получен манифест; проверяем длительность",
+}
 
 def valid_hls(raw):
     p = urlsplit(raw)
@@ -67,6 +77,11 @@ def content():
                 f"Открытая лицензия CC BY 3.0. Запусков: {used}/{RUN_LIMIT}.")
 
 def run_capture(job_id):
+    def progress(stage):
+        if stage in STAGES:
+            with JOB_LOCK:
+                JOBS[job_id]["phase"] = stage
+
     def captured(candidates):
         clean = []
         for candidate in candidates[:4]:
@@ -84,7 +99,8 @@ def run_capture(job_id):
         print("LIVE_CAPTURE_READY count=" + str(len(clean)), flush=True)
     try:
         # Keep the originating browser alive briefly, without relaying media.
-        scrape_open_film(max_wait=MAX_CAPTURE_WAIT, on_capture=captured, hold_seconds=HOLD_SECONDS)
+        scrape_open_film(max_wait=MAX_CAPTURE_WAIT, on_capture=captured,
+                         hold_seconds=HOLD_SECONDS, on_progress=progress)
     except Exception as exc:
         # Never log Playwright exceptions: they may contain secret URLs.
         print("LIVE_CAPTURE_ERROR " + type(exc).__name__, flush=True)
@@ -109,7 +125,8 @@ def prepare(job_id, head=False):
             return page("Лимит тестовых запусков исчерпан", [], "Не расходуем дополнительные кредиты")
         if head:
             return page("Синтел", [], "Запуск только по GET")
-        JOBS[job_id] = {"id": job_id, "state": "running", "running": True, "started": time.time()}
+        JOBS[job_id] = {"id": job_id, "state": "running", "running": True,
+                        "started": time.time(), "phase": "session_start"}
         threading.Thread(target=run_capture, args=(job_id,), daemon=True).start()
     return job_page(job_id)
 
@@ -121,8 +138,9 @@ def job_page(job_id):
     reload_action = "replace:content:sintel-live:" + status_url(job_id)
     if job["state"] == "running":
         elapsed = max(0, int(time.time() - job["started"]))
+        stage = STAGES.get(job.get("phase"), "Ожидаем браузер")
         return page("Получаем свежую HLS-ссылку", [tile("Проверить готовность", f"Прошло {elapsed} сек.", reload_action)],
-                    "Подожди несколько секунд и нажми OK. Повторный запрос не создаёт браузер.")
+                    stage + ". Нажми OK для обновления.")
     if job["state"] == "ready":
         age = max(0, int(time.time() - job["captured"]))
         if age <= MAX_LINK_AGE:
@@ -137,7 +155,7 @@ def job_page(job_id):
             return page("Готово — Синтел", items, f"Получено {age} сек. назад • {alive}. Запусти сразу.")
         return page("Ссылка больше не свежая", [tile("В меню", "Новый запуск по кнопке", "content:" + protected_url("content.json"))])
     return page("Свежая ссылка не найдена", [tile("В меню", "Повторить вручную", "content:" + protected_url("content.json"))],
-                "Браузер завершён. Проверь доступность источника.")
+                "Браузер завершён. Последний этап: " + STAGES.get(job.get("phase"), "неизвестно"))
 
 def resolve(job_id, index):
     with JOB_LOCK:
@@ -239,5 +257,5 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({}, 200, True)
 
 if __name__ == "__main__":
-    print("MSX Sintel live test v1.1.0 (direct HLS, no relay)", flush=True)
+    print("MSX Sintel live test " + VERSION + " (direct HLS, no relay)", flush=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()
