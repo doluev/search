@@ -1,6 +1,8 @@
 """PIN-gated, on-demand playback test of CC BY 3.0 film Sintel; no media proxy."""
 import hmac
 import importlib.util
+from importlib.metadata import version
+import sys
 import json
 import os
 import re
@@ -21,22 +23,21 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
 FAILURES, JOBS = [], {}
 RUN_LIMIT = 4
 HOLD_SECONDS = 45
 MAX_LINK_AGE = 100
-MAX_CAPTURE_WAIT = 150
+MAX_CAPTURE_WAIT = 170
 STAGES = {
     "session_start": "Создаём браузер TinyFish",
     "country_check": "Проверяем казахстанский IP",
     "film_loading": "Открываем страницу фильма",
     "film_loaded": "Страница загружена",
     "watch_clicked": "Нажали Смотреть; ждём плеер",
-    "watch_retry": "Повторно нажали Смотреть",
-    "player_frame": "Появился фрейм; ждём HLS",
-    "manifest_seen": "Получен манифест; проверяем длительность",
+    "play_clicked": "Нажали Play в плеере; ждём HLS",
+    "audio_selected": "Выбрана оригинальная озвучка",
 }
 
 def valid_hls(raw):
@@ -258,4 +259,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print("MSX Sintel live test " + VERSION + " (direct HLS, no relay)", flush=True)
+    print("RUNTIME Python=" + sys.version.split()[0] + " Playwright=" +
+          (version("playwright") if CLIENT_READY else "missing"), flush=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()
