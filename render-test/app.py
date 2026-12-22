@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from tinybrowser_probe import scrape_open_film
+from bridge_auth import authenticate
 
 TOKEN = os.environ.get("MSX_TEST_TOKEN", "")
 PIN = os.environ.get("MSX_TEST_PIN", "")
@@ -23,14 +24,16 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.1.2"
+VERSION = "1.2.0"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
 FAILURES, JOBS = [], {}
+BRIDGE_RUNS = {}
 RUN_LIMIT = 4
 HOLD_SECONDS = 45
 MAX_LINK_AGE = 100
 MAX_CAPTURE_WAIT = 170
 STAGES = {
+    "github_start": "GitHub Actions запустил получение ссылки",
     "session_start": "Создаём браузер TinyFish",
     "country_check": "Проверяем казахстанский IP",
     "film_loading": "Открываем страницу фильма",
@@ -59,21 +62,98 @@ def protected_url(endpoint):
 def status_url(job_id):
     return protected_url("job-" + job_id + ".json") + "?r=" + secrets.token_hex(4)
 
-def content():
-    if not KEY_READY:
-        return page("Синтел — v" + VERSION, [], "Нужно добавить TINYFISH_API_KEY в Render")
-    if not CLIENT_READY:
-        return page("Синтел — v" + VERSION, [], "Клиент Playwright не установлен")
+def bridge_url():
+    return protected_url("bridge.json") + "?r=" + secrets.token_hex(4)
+
+def refresh_bridge():
+    return "replace:content:sintel-live:" + bridge_url()
+
+def tick_bridge():
+    now = time.time()
+    for job in JOBS.values():
+        if job.get("via") == "github" and job["running"] and now-job["started"] > 330:
+            job["running"] = False
+            if job["state"] != "ready":
+                job["state"] = "failed"
+
+def bridge_menu():
     with JOB_LOCK:
+        tick_bridge()
+        job = next((j.copy() for j in reversed(list(JOBS.values())) if j.get("via")=="github"), None)
+    if job and (job["running"] or (job["state"]=="ready" and time.time()-job["captured"]<=MAX_LINK_AGE)):
+        return job_page(job["id"])
+    hint = "Ожидаем контрольный запуск GitHub Actions. Нажми OK для обновления."
+    if job:
+        hint = "Прошлый запуск завершён или ссылка устарела. Нужен свежий запуск GitHub."
+    return page("Синтел — GitHub Actions",
+                [tile("Проверить готовность", "Ожидаем свежую ссылку", refresh_bridge())], hint)
+
+def accept_bridge(run, data):
+    """Only call after authenticating the exact GitHub Actions identity."""
+    event = data.get("event")
+    if event not in ("begin", "ready", "finish"):
+        return {"error":"Invalid event"},400
+    with JOB_LOCK:
+        tick_bridge()
+        jid = BRIDGE_RUNS.get(run)
+        if event == "begin":
+            if jid:
+                # Idempotent but never restart a completed run.
+                return {"ok":True,"running":JOBS[jid]["running"]},200
+            if len(JOBS)>=RUN_LIMIT or any(j["running"] for j in JOBS.values()):
+                return {"error":"Test busy or limit reached"},409
+            jid = secrets.token_urlsafe(16)
+            JOBS[jid] = {"id":jid,"via":"github","state":"running","running":True,
+                         "started":time.time(),"phase":"github_start"}
+            BRIDGE_RUNS[run] = jid
+            print("GITHUB_BRIDGE_BEGIN",flush=True)
+            return {"ok":True,"running":True},200
+        if not jid:
+            return {"error":"Unknown run"},404
+        job = JOBS[jid]
+        if event == "finish":
+            job["running"] = False
+            if job["state"] != "ready":
+                job["state"] = "failed"
+            print("GITHUB_BRIDGE_FINISH",flush=True)
+            return {"ok":True},200
+        if job["state"] == "ready":
+            return {"ok":True},200  # replay is harmless; do not extend freshness
+        if not job["running"]:
+            return {"error":"Run not active"},409
+        candidates = data.get("links")
+        captured = data.get("captured")
+        if type(captured) not in (int,float) or not -5 <= time.time()-captured <= 30 or not isinstance(candidates,list) or not 1<=len(candidates)<=2:
+            return {"error":"Invalid or stale capture"},400
+        clean = []
+        try:
+            for candidate in candidates:
+                url, kind = candidate["url"],candidate["kind"]
+                if not isinstance(url,str) or len(url)>8192 or kind not in ("master","film-length-vod"):
+                    raise ValueError("Invalid candidate")
+                if kind=="film-length-vod" and not 720<=float(candidate["seconds"])<=1050:
+                    raise ValueError("Invalid duration")
+                clean.append({"url":valid_hls(url),"kind":kind})
+            if not any(c["kind"]=="film-length-vod" for c in clean):
+                raise ValueError("Missing VOD")
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
+            return {"error":"Invalid candidates"},400
+        job.update(state="ready",links=clean,captured=min(captured,time.time()))
+        print("GITHUB_BRIDGE_READY count="+str(len(clean)),flush=True)
+        return {"ok":True},200
+
+def content():
+    items = [tile("GitHub Actions", "Свежая HLS-ссылка", "content:"+bridge_url())]
+    with JOB_LOCK:
+        tick_bridge()
         used = len(JOBS)
         active = next((j for j in JOBS.values() if j["running"]), None)
         if active:
-            return page("Синтел — v" + VERSION, [tile("Текущая сессия", "Проверить её готовность",
-                "content:" + status_url(active["id"]))])
-        items = []
-        if used < RUN_LIMIT:
-            items.append(tile("Получить свежую ссылку", "TinyBrowser KZ • один запуск",
-                              "content:" + protected_url("prepare-" + secrets.token_urlsafe(16) + ".json")))
+            items.append(tile("Текущая сессия", "Проверить её готовность",
+                "content:" + status_url(active["id"]), "6,0,6,3"))
+        elif KEY_READY and CLIENT_READY and used < RUN_LIMIT:
+            items.append(tile("Render напрямую", "Контрольный тест",
+                              "content:" + protected_url("prepare-" + secrets.token_urlsafe(16) + ".json"),"6,0,6,3"))
     return page("Синтел — v" + VERSION, items,
                 f"Открытая лицензия CC BY 3.0. Запусков: {used}/{RUN_LIMIT}.")
 
@@ -117,6 +197,7 @@ def prepare(job_id, head=False):
     if not KEY_READY or not CLIENT_READY:
         return content()
     with JOB_LOCK:
+        tick_bridge()
         if job_id in JOBS:
             return job_page(job_id)
         active = next((j for j in JOBS.values() if j["running"]), None)
@@ -133,6 +214,7 @@ def prepare(job_id, head=False):
 
 def job_page(job_id):
     with JOB_LOCK:
+        tick_bridge()
         job = JOBS.get(job_id, {}).copy()
     if not job:
         return page("Сессия не найдена", [tile("В меню", "", "content:" + protected_url("content.json"))])
@@ -219,7 +301,8 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path == "/healthz":
             return self.reply({"status":"ok", "mode":"sintel-live-hls", "version":VERSION,
-                "active":time.time()<EXPIRY, "browser_key_configured":KEY_READY, "playwright_installed":CLIENT_READY}, head=head)
+                "active":time.time()<EXPIRY, "browser_key_configured":KEY_READY, "playwright_installed":CLIENT_READY,
+                "github_bridge":True}, head=head)
         if path in ("/", "/msx/start.json", "/msx/entry.json", "/msx/unlock"):
             if time.time() >= EXPIRY:
                 return self.reply({"error":"Test expired"}, 410, head)
@@ -240,6 +323,8 @@ class Handler(BaseHTTPRequestHandler):
                                "parameter":"content:" + protected_url("content.json")}, head=head)
         if action == "content.json":
             return self.reply(content(), head=head)
+        if action == "bridge.json":
+            return self.reply(bridge_menu(),head=head)
         match = re.fullmatch(r"prepare-([A-Za-z0-9_-]{22})\.json", action)
         if match:
             return self.reply(prepare(match[1], head), head=head)
@@ -252,6 +337,26 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({"error":"Not found"}, 404, head)
     def do_GET(self):
         self.handle_get()
+    def do_POST(self):
+        if self.path != "/msx/bridge":
+            return self.reply({"error":"Not found"},404)
+        if time.time() >= EXPIRY:
+            return self.reply({"error":"Test expired"},410)
+        try:
+            n = int(self.headers.get("Content-Length","0"))
+            if not 0<n<=32768:
+                return self.reply({"error":"Invalid request size"},400)
+            run = authenticate(self.headers.get("Authorization"))
+        except Exception:
+            return self.reply({"error":"Unauthorized"},401)
+        try:
+            data = json.loads(self.rfile.read(n))
+            if not isinstance(data,dict):
+                raise ValueError("Not an object")
+        except (ValueError,UnicodeError):
+            return self.reply({"error":"Invalid JSON"},400)
+        body,status = accept_bridge(run,data)
+        return self.reply(body,status)
     def do_HEAD(self):
         self.handle_get(head=True)
     def do_OPTIONS(self):
