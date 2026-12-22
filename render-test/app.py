@@ -4,9 +4,10 @@ Candidate URLs and access token are supplied only in Render environment variable
 import hmac
 import json
 import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 def valid_hls(raw):
@@ -17,11 +18,50 @@ def valid_hls(raw):
 
 
 TOKEN = os.environ.get("MSX_TEST_TOKEN", "")
+PIN = os.environ.get("MSX_TEST_PIN", "")
 BASE = os.environ.get("RENDER_EXTERNAL_URL", "http://127.0.0.1:10000").rstrip("/")
 EXPIRY = int(os.environ.get("MSX_TEST_EXPIRES_AT", "0"))
 LINKS = [valid_hls(os.environ[k]) for k in ("SINTEL_MASTER", "SINTEL_VARIANT")]
 if len(TOKEN) < 20 or not EXPIRY:
     raise SystemExit("Missing test access configuration")
+PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
+PIN_LOCK = threading.Lock()
+FAILURES = []
+
+
+def input_result(message):
+    return {"headline": "Синтел — HLS тест", "hint": message,
+            "template": {"type": "separate", "layout": "0,0,8,2"},
+            "items": []}
+
+
+def unlock(value, head=False):
+    if not PIN_ENABLED:
+        return input_result("Тест не настроен")
+    if len(value) != 8 or not value.isascii() or not value.isdigit():
+        return input_result("Введите 8 цифр и подтвердите")
+    with PIN_LOCK:
+        now = time.monotonic()
+        FAILURES[:] = [t for t in FAILURES if now - t < 300]
+        if len(FAILURES) >= 10:
+            return input_result("Слишком много попыток. Подождите 5 минут")
+        if not hmac.compare_digest(value, PIN):
+            if not head:
+                FAILURES.append(now)
+            return input_result("Неверный код")
+    result = content()
+    result["template"]["decompress"] = True
+    return result
+
+
+def entry():
+    return {
+        "type": "pages", "headline": "Синтел — TinyBrowser KZ",
+        "template": {"type": "button", "layout": "0,0,6,3"},
+        "items": [{"icon": "password", "label": "Ввести код",
+                   "action": "content:request:interaction:" + BASE +
+                   "/msx/unlock?input={INPUT}|secret:8|en|Код доступа к тесту@https://msx.benzac.de/interaction/input.html"}],
+    }
 
 
 def content():
@@ -58,9 +98,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
 
     def handle_get(self, head=False):
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == "/healthz":
             return self.reply({"status":"ok", "mode":"sintel-two-hls-candidates", "active":time.time()<EXPIRY}, head=head)
+        if path in ("/", "/msx/start.json", "/msx/entry.json", "/msx/unlock"):
+            if time.time() >= EXPIRY:
+                return self.reply({"error":"Test expired"}, 410, head)
+            if path in ("/", "/msx/start.json"):
+                return self.reply({"name":"Синтел • TinyBrowser KZ", "version":"1.0.1",
+                                   "parameter":"content:" + BASE + "/msx/entry.json"}, head=head)
+            if path == "/msx/entry.json":
+                return self.reply(entry(), head=head)
+            return self.reply(unlock(parse_qs(url.query).get("input", [""])[0], head), head=head)
         parts = path.split("/")
         if len(parts) != 4 or parts[1] != "t" or not hmac.compare_digest(parts[2], TOKEN):
             return self.reply({"error":"Not found"}, 404, head)
