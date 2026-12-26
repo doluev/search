@@ -20,7 +20,9 @@ class TestLive(unittest.TestCase):
             entered.set()
             kwargs["on_capture"]([
                 {"kind":"master", "url":"https://example.test/master.m3u8?temporary_token=x",
-                 "seconds":888,"variants":3,"confirmed_variants":1},
+                 "seconds":888,"variants":3,"confirmed_variants":1,
+                 "qualities":[{"height":720,"bandwidth":2000000,"seconds":888,"codecs":"",
+                   "playlist":"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nhttps://example.test/variant.m3u8?temporary_token=y\n"}]},
             ])
             done.wait(2)
         jid = "A"*22
@@ -41,8 +43,10 @@ class TestLive(unittest.TestCase):
             p=app.job_page(jid)
             self.assertNotIn("temporary_token", str(p))
             self.assertEqual(len(p["items"]),2)
-            self.assertIn("video:resolve:", p["items"][0]["action"])
-            self.assertEqual(app.resolve(jid,0)["url"], "https://example.test/master.m3u8?temporary_token=x")
+            self.assertIn("quality-",p["items"][0]["action"])
+            self.assertIn("video:resolve:",app.quality_page(jid,0)["items"][0]["action"])
+            self.assertIn("master-",app.resolve(jid,0)["url"])
+            self.assertIn("variant.m3u8",app.master_playlist(jid,0))
             self.assertIn("error",app.resolve(jid,1))
             self.assertTrue(capture.call_args.kwargs["master_only"])
             app.JOBS[jid]["captured"] -= app.MAX_LINK_AGE+1

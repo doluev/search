@@ -39,8 +39,11 @@ class ManifestTests(unittest.TestCase):
         v = parse_manifest(effective, media(888))
         redirects = {}
         remember_redirects(redirects, (original, middle, effective))
-        self.assertEqual(choose_master_candidates({m.url:m, v.url:v}, redirects),
-                         [{"url":m.url,"kind":"master","seconds":888,"variants":1,"confirmed_variants":1}])
+        candidate=choose_master_candidates({m.url:m,v.url:v},redirects)[0]
+        self.assertEqual({k:v for k,v in candidate.items() if k!="qualities"},
+                         {"url":m.url,"kind":"master","seconds":888,"variants":1,"confirmed_variants":1})
+        self.assertIn(effective,candidate["qualities"][0]["playlist"])
+        self.assertNotIn(original,candidate["qualities"][0]["playlist"])
         self.assertEqual(choose_master_candidates({v.url:v}, redirects), [])
     def test_exact_token_no_guess(self):
         m = parse_manifest(HOST+"master.m3u8", b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nchild.m3u8?auth=a')
@@ -75,6 +78,21 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(request_redirect_chain(final),(orig.url,final.url))
         orig.url="http://example.test/unsafe.m3u8"
         self.assertEqual(request_redirect_chain(final),())
+    def test_quality_master_preserves_audio_and_codecs(self):
+        raw=b'#EXTM3U\n#EXT-X-VERSION:4\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",URI="audio/main.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,CODECS="avc1.4d401f,mp4a.40.2",AUDIO="aud"\n720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\n1080.m3u8'
+        m=parse_manifest(HOST+"path/master.m3u8",raw)
+        v=parse_manifest(HOST+"path/720.m3u8",media(888))
+        q=choose_master_candidates({m.url:m,v.url:v})[0]["qualities"][0]
+        self.assertEqual(q["height"],720)
+        self.assertEqual(q["codecs"],"avc1.4d401f,mp4a.40.2")
+        self.assertIn(HOST+"path/audio/main.m3u8",q["playlist"])
+        self.assertIn(HOST+"path/720.m3u8",q["playlist"])
+        self.assertNotIn("1080.m3u8",q["playlist"])
+        self.assertEqual(len(parse_manifest(m.url,q["playlist"].encode()).variants),1)
+    def test_quality_missing_referenced_audio_group_refused(self):
+        m=parse_manifest(HOST+"master.m3u8",b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO="missing"\nvideo.m3u8')
+        v=parse_manifest(HOST+"video.m3u8",media(888))
+        self.assertEqual(choose_master_candidates({m.url:m,v.url:v}),[])
     def test_no_non_https(self):
         self.assertIsNone(parse_manifest('http://example.test/f.m3u8', media(888)))
     def test_no_arbitrary_film(self):

@@ -13,7 +13,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-from tinybrowser_probe import scrape_open_film
+from tinybrowser_probe import scrape_open_film, parse_manifest, hls_attrs, _safe_manifest_url
 from bridge_auth import authenticate
 
 TOKEN = os.environ.get("MSX_TEST_TOKEN", "")
@@ -25,7 +25,7 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
@@ -67,8 +67,44 @@ def validated_master(candidates):
         raise ValueError("Invalid film duration")
     if type(variants) is not int or type(verified) is not int or not 1 <= verified <= variants <= 80:
         raise ValueError("Invalid variant evidence")
+    qualities = c.get("qualities")
+    if not isinstance(qualities, list) or not 1 <= len(qualities) <= 8 or len(qualities) != verified:
+        raise ValueError("Invalid quality list")
+    clean = []
+    for q in qualities:
+        if not isinstance(q, dict):
+            raise ValueError("Invalid quality")
+        playlist, duration = q["playlist"],q["seconds"]
+        height, bandwidth, codecs = q["height"],q["bandwidth"],q["codecs"]
+        if not isinstance(playlist,str) or len(playlist.encode())>32768 or "\r" in playlist:
+            raise ValueError("Invalid quality master size")
+        if type(duration) not in (int,float) or not math.isfinite(duration) or not 720<=duration<=1050:
+            raise ValueError("Invalid quality duration")
+        if type(height) is not int or not 0<=height<=16384 or type(bandwidth) is not int or not 1<=bandwidth<=1000000000:
+            raise ValueError("Invalid quality metrics")
+        if not isinstance(codecs,str) or len(codecs)>256:
+            raise ValueError("Invalid codecs")
+        parsed = parse_manifest(url,playlist.encode())
+        if not parsed or parsed.kind!="master" or len(parsed.variants)!=1 or len(parsed.entries)!=1:
+            raise ValueError("Not a single-quality master")
+        for line in playlist.splitlines():
+            if line.startswith("#EXT-X-MEDIA:"):
+                media_uri=hls_attrs(line).get("URI")
+                if media_uri and not _safe_manifest_url(media_uri):
+                    raise ValueError("Invalid auxiliary rendition")
+            elif line.startswith("#") and not (line=="#EXTM3U" or line=="#EXT-X-INDEPENDENT-SEGMENTS" or
+                    line.startswith(("#EXT-X-STREAM-INF:","#EXT-X-VERSION:"))):
+                raise ValueError("Unexpected playlist tag")
+            elif line and not line.startswith("#"):
+                valid_hls(line)
+        clean.append({"playlist":playlist,"seconds":duration,"height":height,"bandwidth":bandwidth,"codecs":codecs})
     return {"url": valid_hls(url), "kind": "master", "seconds": seconds,
-            "variants": variants, "confirmed_variants": verified}
+            "variants": variants, "confirmed_variants": verified,
+            "qualities": clean}
+
+
+def quality_label(q):
+    return f"{q['height']}p" if q["height"] else f"{q['bandwidth']/1000000:.1f} Мбит/с"
 
 
 def tile(title, footer, action, layout="0,0,6,3", **kwargs):
@@ -238,28 +274,62 @@ def job_page(job_id):
         age = max(0, int(time.time() - job["captured"]))
         if age <= MAX_LINK_AGE:
             link = job["links"][0]
-            mins, secs = divmod(int(link["seconds"]), 60)
-            items = [tile("Master HLS", f"{mins}:{secs:02d} • {link['confirmed_variants']}/{link['variants']} качеств проверено",
-                          "video:resolve:" + protected_url(f"resolve-{job_id}-0.json"),
-                          layout="0,0,12,3", playerLabel="Синтел — Master HLS")]
-            items.append(tile("В меню", "Повторный тест", "content:" + protected_url("content.json"), "0,3,6,2"))
-            alive = "браузер ещё открыт" if job["running"] else "браузер уже закрыт"
-            return page("Готово — Синтел", items, f"Получено {age} сек. назад • {alive}. Запусти сразу.")
+            items = []
+            for n,q in enumerate(link["qualities"]):
+                items.append(tile(quality_label(q), f"{q['bandwidth']/1000000:.1f} Мбит/с",
+                    "content:"+protected_url(f"quality-{job_id}-{n}.json"),
+                    layout=f"{6*(n%2)},{3*(n//2)},6,3"))
+            items.append(tile("В меню", "", "content:"+protected_url("content.json"),
+                              layout=f"0,{3*((len(link['qualities'])+1)//2)},12,2"))
+            return page("Выберите качество",items,
+                        f"Проверено {link['confirmed_variants']}/{link['variants']} • выберите качество и нажмите Воспроизвести.")
         return page("Ссылка больше не свежая", [tile("В меню", "Новый запуск по кнопке", "content:" + protected_url("content.json"))])
     return page("Свежая ссылка не найдена", [tile("В меню", "Повторить вручную", "content:" + protected_url("content.json"))],
                 "Браузер завершён. Последний этап: " + STAGES.get(job.get("phase"), "неизвестно"))
 
-def resolve(job_id, index):
+def quality_page(job_id, index):
     with JOB_LOCK:
-        job = JOBS.get(job_id)
-        if not job or job["state"] != "ready" or time.time()-job["captured"] > MAX_LINK_AGE:
-            return {"error": "Ссылка устарела. Запусти новый тест."}
-        if index != 0 or len(job["links"]) != 1 or job["links"][0]["kind"] != "master":
-            return {"error": "Нет такого варианта"}
-        item = job["links"][index]
-        print("MSX_RESOLVE " + json.dumps({"kind":item["kind"],"age_s":round(time.time()-job["captured"],1),
-            "browser_open":job["running"],"via":job.get("via","render")}),flush=True)
-        return {"url": item["url"]}
+        job=JOBS.get(job_id)
+        if not job or job["state"]!="ready" or time.time()-job["captured"]>MAX_LINK_AGE:
+            return page("Ссылка устарела",[tile("В меню","","content:"+protected_url("content.json"))])
+        qs=job["links"][0]["qualities"]
+        if not 0<=index<len(qs):
+            return page("Качество не найдено",[])
+        q=qs[index]
+        mins,secs=divmod(int(q["seconds"]),60)
+        return page("Синтел — "+quality_label(q),[
+            tile("Воспроизвести",f"{mins}:{secs:02d} • {q['bandwidth']/1000000:.1f} Мбит/с",
+                 "video:resolve:"+protected_url(f"resolve-{job_id}-{index}.json"),
+                 layout="0,0,12,3",playerLabel="Синтел — "+quality_label(q)),
+            tile("Выбрать другое качество","","content:"+status_url(job_id),layout="0,3,12,2")])
+
+def resolve(job_id, index, head=False):
+    with JOB_LOCK:
+        job=JOBS.get(job_id)
+        if not job or job["state"]!="ready" or time.time()-job["captured"]>MAX_LINK_AGE:
+            return {"error":"Ссылка устарела. Запусти новый тест."}
+        qs=job["links"][0]["qualities"]
+        if not 0<=index<len(qs):
+            return {"error":"Нет такого качества"}
+        q=qs[index]
+        if not head:
+            job.setdefault("selected",{})[index]=time.time()
+            print("MSX_RESOLVE_QUALITY "+json.dumps({"height":q["height"],"bandwidth":q["bandwidth"],
+                "age_s":round(time.time()-job["captured"],1),"browser_open":job["running"],"via":job.get("via","render")}),flush=True)
+        return {"url":protected_url(f"master-{job_id}-{index}.m3u8")}
+
+def master_playlist(job_id,index):
+    with JOB_LOCK:
+        job=JOBS.get(job_id)
+        if not job or job["state"]!="ready" or index not in job.get("selected",{}):
+            return None
+        if time.time()-job["selected"][index]>7200:
+            return None
+        qs=job["links"][0]["qualities"]
+        if not 0<=index<len(qs):
+            return None
+        return qs[index]["playlist"]
+
 
 def input_result(message):
     return {"headline": "Синтел — HLS тест", "hint": message,
@@ -293,10 +363,10 @@ def entry():
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
-    def reply(self, body, status=200, head=False):
-        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    def reply(self, body, status=200, head=False, mime="application/json; charset=utf-8"):
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8") if mime.startswith("application/json") else body.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
@@ -347,9 +417,19 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"job-([A-Za-z0-9_-]{22})\.json", action)
         if match:
             return self.reply(job_page(match[1]), head=head)
-        match = re.fullmatch(r"resolve-([A-Za-z0-9_-]{22})-([01])\.json", action)
+        match = re.fullmatch(r"quality-([A-Za-z0-9_-]{22})-([0-7])\.json", action)
         if match:
-            return self.reply(resolve(match[1], int(match[2])), head=head)
+            return self.reply(quality_page(match[1],int(match[2])),head=head)
+        match = re.fullmatch(r"resolve-([A-Za-z0-9_-]{22})-([0-7])\.json", action)
+        if match:
+            return self.reply(resolve(match[1],int(match[2]),head),head=head)
+        match = re.fullmatch(r"master-([A-Za-z0-9_-]{22})-([0-7])\.m3u8", action)
+        if match:
+            playlist=master_playlist(match[1],int(match[2]))
+            if playlist is not None:
+                if not head: print("MSX_QUALITY_MASTER_SERVED index="+match[2],flush=True)
+                return self.reply(playlist,head=head,mime="application/vnd.apple.mpegurl")
+            return self.reply({"error":"Selection not found or expired"},410,head)
         return self.reply({"error":"Not found"}, 404, head)
     def do_GET(self):
         self.handle_get()
@@ -360,7 +440,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error":"Test expired"},410)
         try:
             n = int(self.headers.get("Content-Length","0"))
-            if not 0<n<=32768:
+            if not 0<n<=262144:
                 return self.reply({"error":"Invalid request size"},400)
             run = authenticate(self.headers.get("Authorization"))
         except Exception:
@@ -379,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({}, 200, True)
 
 if __name__ == "__main__":
-    print("MSX Sintel live test " + VERSION + " (Master-only HLS, no relay)", flush=True)
+    print("MSX Sintel live test " + VERSION + " (quality selection, one-variant Master, no relay)", flush=True)
     print("RUNTIME Python=" + sys.version.split()[0] + " Playwright=" +
           (version("playwright") if CLIENT_READY else "missing"), flush=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()

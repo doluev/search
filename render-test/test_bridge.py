@@ -40,7 +40,9 @@ class BridgeTest(unittest.TestCase):
         jid=app.BRIDGE_RUNS["100.1"]
         self.assertEqual(app.accept_bridge("200.1",{"event":"begin"})[1],409)
         links=[{"url":"https://example.test/m.m3u8?temporary_token=x","kind":"master",
-                "seconds":888,"variants":3,"confirmed_variants":1}]
+                "seconds":888,"variants":3,"confirmed_variants":1,
+                "qualities":[{"height":720,"bandwidth":2000000,"seconds":888,"codecs":"",
+                  "playlist":"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nhttps://example.test/v.m3u8?temporary_token=y\n"}]}]
         variant={"url":"https://example.test/v.m3u8?temporary_token=y","kind":"film-length-vod","seconds":888}
         ready={"event":"ready","links":links,"captured":time.time()}
         self.assertEqual(app.accept_bridge("100.2",ready)[1],404)
@@ -53,9 +55,11 @@ class BridgeTest(unittest.TestCase):
             self.assertEqual(app.accept_bridge("100.1",dict(ready,links=[bad]))[1],400)
         self.assertEqual(app.accept_bridge("100.1",ready)[1],200)
         p=app.bridge_menu()
-        self.assertIn("video:resolve:",p["items"][0]["action"])
+        self.assertIn("quality-",p["items"][0]["action"])
+        self.assertIn("video:resolve:",app.quality_page(jid,0)["items"][0]["action"])
         self.assertNotIn("temporary_token",str(p))
-        self.assertEqual(app.resolve(jid,0)["url"],links[0]["url"])
+        self.assertIn("master-",app.resolve(jid,0)["url"])
+        self.assertEqual(app.master_playlist(jid,0),links[0]["qualities"][0]["playlist"])
         self.assertIn("error",app.resolve(jid,1))
         old=app.JOBS[jid]["captured"]
         self.assertEqual(app.accept_bridge("100.1",dict(ready,captured=time.time()))[1],200)

@@ -44,6 +44,8 @@ class Manifest:
     kind: str
     seconds: float
     variants: tuple[str, ...]
+    entries: tuple[tuple[str, str], ...] = ()
+    master_tags: tuple[str, ...] = ()
 
 
 def parse_manifest(url: str, raw: bytes) -> Manifest | None:
@@ -62,13 +64,16 @@ def parse_manifest(url: str, raw: bytes) -> Manifest | None:
            for line in lines):
         return None
     variants = []
+    entries = []
     for i, line in enumerate(lines[:-1]):
         if line.startswith("#EXT-X-STREAM-INF:") and not lines[i + 1].startswith("#"):
             candidate = urljoin(url, lines[i + 1])
             if urlsplit(candidate).scheme == "https":
                 variants.append(candidate)
+                entries.append((candidate, line))
     if variants:
-        return Manifest(url, "master", 0, tuple(variants))
+        tags = tuple(line for line in lines if line.startswith(("#EXT-X-MEDIA:", "#EXT-X-VERSION:")) or line == "#EXT-X-INDEPENDENT-SEGMENTS")
+        return Manifest(url, "master", 0, tuple(variants), tuple(entries), tags)
     seconds = 0.0
     try:
         for line in lines:
@@ -113,6 +118,58 @@ def remember_redirects(redirects: dict[str, set[str]], chain: tuple[str, ...]):
         redirects.setdefault(alias, set()).add(chain[-1])
 
 
+def hls_attrs(line: str) -> dict[str, str]:
+    """Parse HLS quoted values without splitting commas inside CODECS or names."""
+    attrs = line.partition(":")[2]
+    return {m.group(1): m.group(2).strip('"') for m in
+            re.finditer(r'(?:^|,)([A-Z0-9-]+)=("[^"\r\n]*"|[^,\r\n]*)', attrs)}
+
+
+def quality_master(master: Manifest, entry: str, vod: Manifest) -> dict | None:
+    """A virtual Master with only the confirmed quality, retaining referenced rendition groups."""
+    if not entry.startswith("#EXT-X-STREAM-INF:") or not _safe_manifest_url(vod.url):
+        return None
+    attrs = hls_attrs(entry)
+    try:
+        bandwidth = int(attrs.get("BANDWIDTH", "0"))
+        if bandwidth <= 0:
+            return None
+    except ValueError:
+        return None
+    group_types = {"AUDIO", "VIDEO", "SUBTITLES", "CLOSED-CAPTIONS"}
+    groups = {(k, attrs[k]) for k in group_types if k in attrs and attrs[k] != "NONE"}
+    result = ["#EXTM3U"]
+    found_groups = set()
+    for tag in master.master_tags:
+        if tag.startswith("#EXT-X-MEDIA:"):
+            a = hls_attrs(tag); group = (a.get("TYPE"), a.get("GROUP-ID"))
+            if group not in groups:
+                continue
+            if "URI" in a:
+                uri = urljoin(master.url, a["URI"])
+                if not _safe_manifest_url(uri) or '"' in uri:
+                    return None
+                tag = re.sub(r'(?<=,)URI="[^"]*"', lambda _: 'URI="'+uri+'"', tag, count=1)
+                # URI is normally not first, but HLS permits arbitrary attribute order.
+                tag = re.sub(r'(?<=:)URI="[^"]*"', lambda _: 'URI="'+uri+'"', tag, count=1)
+            found_groups.add(group)
+            result.append(tag)
+        else:
+            result.append(tag)
+    if not groups.issubset(found_groups):
+        return None
+    resolution = attrs.get("RESOLUTION", "")
+    match = re.fullmatch(r"(\d{1,5})x(\d{1,5})", resolution)
+    height = int(match.group(2)) if match else 0
+    codecs = attrs.get("CODECS", "")
+    result += [entry, vod.url]
+    playlist = "\n".join(result) + "\n"
+    if len(playlist.encode()) > 32768:
+        return None
+    return {"playlist": playlist, "seconds": vod.seconds, "height": height,
+            "bandwidth": bandwidth, "codecs": codecs}
+
+
 def choose_master_candidates(manifests: dict[str, Manifest],
                              redirects: dict[str, set[str]] | None = None) -> list[dict]:
     """Only an observed master whose listed child resolves to a full, clear VOD."""
@@ -122,7 +179,8 @@ def choose_master_candidates(manifests: dict[str, Manifest],
         if master.kind != "master" or not _safe_manifest_url(master.url):
             continue
         confirmed = []
-        for child in dict.fromkeys(master.variants):
+        qualities = []
+        for child, entry in dict.fromkeys(master.entries):
             if not _safe_manifest_url(child):
                 continue
             targets = redirects.get(child, set())
@@ -132,14 +190,18 @@ def choose_master_candidates(manifests: dict[str, Manifest],
             effective = next(iter(targets), child)
             vod = manifests.get(effective)
             if vod and vod.kind == "film-length-vod" and MIN_SECONDS <= vod.seconds <= MAX_SECONDS:
-                confirmed.append(vod)
+                quality = quality_master(master, entry, vod)
+                if quality is not None:
+                    confirmed.append(vod)
+                    qualities.append(quality)
         if confirmed:
+            qualities.sort(key=lambda q: (q["height"], q["bandwidth"]), reverse=True)
             # Return the URL actually associated with the parsed master response.
             # Relative variant URIs were resolved against this effective URL.
             candidates.append({"url": master.url, "kind": "master",
                                "seconds": confirmed[0].seconds,
-                               "variants": len(set(master.variants)),
-                               "confirmed_variants": len(confirmed)})
+                               "variants": len(set(master.entries)),
+                               "confirmed_variants": len(confirmed), "qualities": qualities})
     # Prefer the highest coverage of the advertised qualities, then count.
     return sorted(candidates, key=lambda x: (
         -x["confirmed_variants"] / x["variants"], -x["confirmed_variants"],
@@ -359,9 +421,9 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
                         if m.kind == "master" and m.url not in variant_probed and len(variant_probed) < 3 and m.variants:
                             variant_probed.add(m.url)
                             try:
-                                variant = m.variants[0]
+                                variants = list(dict.fromkeys(m.variants))[:4] if master_only else list(m.variants)[:1]
                                 frame = response.request.frame
-                                info = frame.evaluate("""async (url) => {
+                                infos = frame.evaluate("""async (urls) => Promise.all(urls.map(async (url) => {
                                   const c = new AbortController();
                                   const timeout = setTimeout(() => c.abort(), 15000);
                                   try {
@@ -385,16 +447,17 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
                                     return {status:r.status, url:r.url, text:new TextDecoder().decode(bytes)};
                                   } catch(e) { return {error:e.name}; }
                                   finally {clearTimeout(timeout);}
-                                }""", variant)
-                                result["variant_probe"] = {k:v for k,v in info.items() if k not in ("text", "url")}
-                                effective = info.get("url", variant)
-                                child = parse_manifest(effective, info.get("text", "").encode()) if _safe_manifest_url(effective) else None
-                                if child:
-                                    manifests[child.url] = child
-                                    remember_redirects(redirects, (variant, child.url))
-                                    result["variant_probe"]["kind"] = child.kind
-                                    result["variant_probe"]["seconds"] = child.seconds
-                                print("VARIANT_PROBE " + json.dumps(result["variant_probe"]), flush=True)
+                                }))""", variants)
+                                for variant, info in zip(variants, infos):
+                                    result["variant_probe"] = {k:v for k,v in info.items() if k not in ("text", "url")}
+                                    effective = info.get("url", variant)
+                                    child = parse_manifest(effective, info.get("text", "").encode()) if _safe_manifest_url(effective) else None
+                                    if child:
+                                        manifests[child.url] = child
+                                        remember_redirects(redirects, (variant, child.url))
+                                        result["variant_probe"]["kind"] = child.kind
+                                        result["variant_probe"]["seconds"] = child.seconds
+                                    print("VARIANT_PROBE " + json.dumps(result["variant_probe"]), flush=True)
                             except Exception as exc:
                                 result["variant_probe"] = {"error": type(exc).__name__}
                                 print("VARIANT_PROBE " + json.dumps(result["variant_probe"]), flush=True)
@@ -460,7 +523,7 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
             if on_capture and result["links"]:
                 if master_only:
                     selected = master_candidates[0]
-                    print("MASTER_VERIFIED " + json.dumps({k:v for k,v in selected.items() if k != "url"}), flush=True)
+                    print("MASTER_VERIFIED " + json.dumps({k:v for k,v in selected.items() if k not in ("url", "qualities")}), flush=True)
                     on_capture([selected])
                 else:
                     # Legacy diagnostics retain media playlist metadata.
