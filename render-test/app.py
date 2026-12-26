@@ -11,7 +11,7 @@ import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlsplit, urljoin
 
 from tinybrowser_probe import scrape_open_film, parse_manifest, hls_attrs, _safe_manifest_url
 from bridge_auth import authenticate
@@ -25,7 +25,7 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.3.1"
+VERSION = "1.3.2"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
@@ -51,6 +51,36 @@ def valid_hls(raw):
     if p.scheme != "https" or not p.hostname or p.username or p.password or ".m3u8" not in p.path.lower() or any(ord(c) < 32 for c in raw):
         raise ValueError("Invalid HLS URL")
     return raw
+
+def tv_index(base, raw, duration):
+    if not isinstance(raw,str) or len(raw.encode())>524288:
+        raise ValueError("Invalid index")
+    vod = parse_manifest(base,raw.encode())
+    if not vod or vod.kind!="film-length-vod" or abs(vod.seconds-duration)>0.1:
+        raise ValueError("Invalid duration")
+    def absolute(uri):
+        u=urljoin(base,uri)
+        if not _safe_manifest_url(u) or any(ord(c)<33 or c=='"' for c in u):
+            raise ValueError("Invalid media URI")
+        return u
+    lines=[]
+    count=0
+    for line in raw.strip().splitlines():
+        line=line.strip()
+        if not line:
+            continue
+        if not line.startswith("#"):
+            line=absolute(line)
+            count+=1
+        elif "URI=" in line:
+            if not line.startswith("#EXT-X-MAP:") or not re.search(r'URI="[^"]+"',line):
+                raise ValueError("Unsupported URI tag")
+            line=re.sub(r'URI="([^"]+)"',lambda m:'URI="'+absolute(m[1])+'"',line)
+        lines.append(line)
+    if not count or count!=sum(l.startswith("#EXTINF:") for l in lines):
+        raise ValueError("Invalid segment count")
+    return "\n".join(lines)+"\n"
+
 
 def validated_master(candidates):
     """Fail closed: exactly one verified Master; never a Variant or segment."""
@@ -98,6 +128,8 @@ def validated_master(candidates):
             elif line and not line.startswith("#"):
                 valid_hls(line)
         clean.append({"playlist":playlist,"seconds":duration,"height":height,"bandwidth":bandwidth,"codecs":codecs})
+        if "vod" in q:
+            clean[-1]["vod"]=tv_index(parsed.variants[0],q["vod"],duration)
     return {"url": valid_hls(url), "kind": "master", "seconds": seconds,
             "variants": variants, "confirmed_variants": verified,
             "qualities": clean}
@@ -318,7 +350,7 @@ def resolve(job_id, index, head=False):
                 "age_s":round(time.time()-job["captured"],1),"browser_open":job["running"],"via":job.get("via","render")}),flush=True)
         return {"url":protected_url(f"master-{job_id}-{index}.m3u8")}
 
-def master_playlist(job_id,index):
+def master_playlist(job_id,index,media=False):
     with JOB_LOCK:
         job=JOBS.get(job_id)
         if not job or job["state"]!="ready" or index not in job.get("selected",{}):
@@ -328,7 +360,14 @@ def master_playlist(job_id,index):
         qs=job["links"][0]["qualities"]
         if not 0<=index<len(qs):
             return None
-        return qs[index]["playlist"]
+        q=qs[index]
+        if media:
+            return q.get("vod")
+        if "vod" not in q:
+            return q["playlist"]
+        rows=q["playlist"].strip().splitlines()
+        rows[-1]=protected_url(f"vod-{job_id}-{index}.m3u8")
+        return "\n".join(rows)+"\n"
 
 
 def input_result(message):
@@ -423,6 +462,14 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"resolve-([A-Za-z0-9_-]{22})-([0-7])\.json", action)
         if match:
             return self.reply(resolve(match[1],int(match[2]),head),head=head)
+        match = re.fullmatch(r"vod-([A-Za-z0-9_-]{22})-([0-7])\.m3u8", action)
+        if match:
+            vod=master_playlist(match[1],int(match[2]),media=True)
+            if vod is None:
+                return self.reply({"error":"Index unavailable"},410,head)
+            if not head:
+                print("MSX_VOD_INDEX index="+match[2]+" segments="+str(vod.count("#EXTINF:")),flush=True)
+            return self.reply(vod,head=head,mime="application/vnd.apple.mpegurl")
         match = re.fullmatch(r"master-([A-Za-z0-9_-]{22})-([0-7])\.m3u8", action)
         if match:
             playlist=master_playlist(match[1],int(match[2]))
@@ -440,7 +487,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error":"Test expired"},410)
         try:
             n = int(self.headers.get("Content-Length","0"))
-            if not 0<n<=262144:
+            if not 0<n<=3145728:
                 return self.reply({"error":"Invalid request size"},400)
             run = authenticate(self.headers.get("Authorization"))
         except Exception:
