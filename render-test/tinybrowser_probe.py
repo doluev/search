@@ -84,10 +84,73 @@ def parse_manifest(url: str, raw: bytes) -> Manifest | None:
     return None
 
 
-def choose_playlists(manifests: dict[str, Manifest]) -> list[str]:
+def _safe_manifest_url(url: str) -> bool:
+    try:
+        p = urlsplit(url)
+        return (p.scheme == "https" and bool(p.hostname) and not p.username
+                and not p.password and not p.fragment and (p.port is None or 1 <= p.port <= 65535))
+    except (TypeError, ValueError):
+        return False
+
+
+def request_redirect_chain(request) -> tuple[str, ...]:
+    """Observed Playwright request chain, oldest -> effective URL. Never log it."""
+    urls = []
+    while request is not None and len(urls) < 16:
+        url = request.url
+        if not _safe_manifest_url(url) or url in urls:
+            return ()
+        urls.append(url)
+        request = request.redirected_from
+    return tuple(reversed(urls)) if request is None else ()
+
+
+def remember_redirects(redirects: dict[str, set[str]], chain: tuple[str, ...]):
+    """Associate exact URL identities only within this capture; no token stripping."""
+    if len(chain) < 2 or len(set(chain)) != len(chain) or not all(map(_safe_manifest_url, chain)):
+        return
+    for alias in chain[:-1]:
+        redirects.setdefault(alias, set()).add(chain[-1])
+
+
+def choose_master_candidates(manifests: dict[str, Manifest],
+                             redirects: dict[str, set[str]] | None = None) -> list[dict]:
+    """Only an observed master whose listed child resolves to a full, clear VOD."""
+    redirects = redirects or {}
+    candidates = []
+    for master in manifests.values():
+        if master.kind != "master" or not _safe_manifest_url(master.url):
+            continue
+        confirmed = []
+        for child in dict.fromkeys(master.variants):
+            if not _safe_manifest_url(child):
+                continue
+            targets = redirects.get(child, set())
+            # An ambiguous alias cannot prove which effective playlist belongs to the master.
+            if len(targets) > 1:
+                continue
+            effective = next(iter(targets), child)
+            vod = manifests.get(effective)
+            if vod and vod.kind == "film-length-vod" and MIN_SECONDS <= vod.seconds <= MAX_SECONDS:
+                confirmed.append(vod)
+        if confirmed:
+            # Return the URL actually associated with the parsed master response.
+            # Relative variant URIs were resolved against this effective URL.
+            candidates.append({"url": master.url, "kind": "master",
+                               "seconds": confirmed[0].seconds,
+                               "variants": len(set(master.variants)),
+                               "confirmed_variants": len(confirmed)})
+    # Prefer the highest coverage of the advertised qualities, then count.
+    return sorted(candidates, key=lambda x: (
+        -x["confirmed_variants"] / x["variants"], -x["confirmed_variants"],
+        -x["variants"], x["url"]))
+
+
+def choose_playlists(manifests: dict[str, Manifest],
+                     redirects: dict[str, set[str]] | None = None) -> list[str]:
+    """Legacy diagnostic mode; delivery to MSX uses choose_master_candidates."""
     media = {m.url for m in manifests.values() if m.kind == "film-length-vod"}
-    masters = [m.url for m in manifests.values() if m.kind == "master" and media.intersection(m.variants)]
-    # Prefer the actually observed master only when it links to a film-length VOD.
+    masters = [c["url"] for c in choose_master_candidates(manifests, redirects)]
     return list(dict.fromkeys(masters + sorted(media)))
 
 
@@ -199,7 +262,7 @@ def video_observation(page) -> tuple[float, bool, list]:
     return longest_time, film_video, states[:12]
 
 
-def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, hold_seconds: int = 0, on_progress=None) -> dict:
+def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, hold_seconds: int = 0, on_progress=None, master_only: bool = False) -> dict:
     """One fixed, licensed film; API key from environment; no local fallback."""
     if url != FILM or not 1 <= max_wait <= 180 or not 0 <= hold_seconds <= 60:
         raise ProbeError("Only the fixed CC BY 3.0 film probe is enabled")
@@ -207,9 +270,10 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
     if not key:
         raise ProbeError("Missing TINYFISH_API_KEY")
     manifests: dict[str, Manifest] = {}
+    redirects: dict[str, set[str]] = {}
     pending = []
     network_events = []
-    result = {"country": COUNTRY, "title": "Sintel (2010)", "links": [], "capture_verified": False,
+    result = {"country": COUNTRY, "title": "Sintel (2010)", "links": [], "capture_verified": False, "master_verified": False,
               "playback_seconds": 0.0, "film_video_dimensions": False, "player_error": None,
               "unconfirmed_candidates": [], "manifest_count": 0, "network_events": [],
               "variant_probe": None, "final_video_states": []}
@@ -271,7 +335,7 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
         play_tries = 0
         last_play = -100.0
         last_snapshot = -100.0
-        variant_probed = False
+        variant_probed: set[str] = set()
         while time.monotonic() - start < max_wait:
             # Process only already completed manifest responses, never download segments.
             while pending:
@@ -284,11 +348,16 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
                     m = parse_manifest(response.url, raw)
                     if m and len(manifests) < 80:
                         manifests[m.url] = m
+                        chain = request_redirect_chain(response.request)
+                        if chain and chain[-1] == m.url:
+                            remember_redirects(redirects, chain)
+                        if len(chain) > 1:
+                            print(f"MANIFEST_REDIRECT kind={m.kind} hops={len(chain)-1}", flush=True)
                         print(f"MANIFEST kind={m.kind} seconds={m.seconds:.1f} variants={len(m.variants)} host={urlsplit(m.url).hostname}", flush=True)
                         # One normal, CORS-respecting browser request for metadata of a
                         # listed master variant. No fragment/media download, no URL guessing.
-                        if m.kind == "master" and not variant_probed and m.variants:
-                            variant_probed = True
+                        if m.kind == "master" and m.url not in variant_probed and len(variant_probed) < 3 and m.variants:
+                            variant_probed.add(m.url)
                             try:
                                 variant = m.variants[0]
                                 frame = response.request.frame
@@ -296,8 +365,14 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
                                   const c = new AbortController();
                                   const timeout = setTimeout(() => c.abort(), 15000);
                                   try {
-                                    const r = await fetch(url, {signal:c.signal, credentials:'same-origin', redirect:'error'});
+                                    const r = await fetch(url, {signal:c.signal, credentials:'same-origin', redirect:'follow'});
                                     if (!r.ok) return {status:r.status};
+                                    const mime=(r.headers.get('content-type')||'').toLowerCase();
+                                    const path=new URL(r.url).pathname.toLowerCase();
+                                    if (!mime.includes('mpegurl') && !path.includes('.m3u8')) {
+                                      if (r.body) await r.body.cancel();
+                                      return {status:r.status, notManifest:true};
+                                    }
                                     const reader = r.body.getReader(); let total = 0, chunks = [];
                                     while (true) {
                                       const {done,value} = await reader.read(); if(done) break;
@@ -307,14 +382,16 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
                                     }
                                     const bytes = new Uint8Array(total); let offset=0;
                                     for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
-                                    return {status:r.status, text:new TextDecoder().decode(bytes)};
+                                    return {status:r.status, url:r.url, text:new TextDecoder().decode(bytes)};
                                   } catch(e) { return {error:e.name}; }
                                   finally {clearTimeout(timeout);}
                                 }""", variant)
-                                result["variant_probe"] = {k:v for k,v in info.items() if k != "text"}
-                                child = parse_manifest(variant, info.get("text", "").encode())
+                                result["variant_probe"] = {k:v for k,v in info.items() if k not in ("text", "url")}
+                                effective = info.get("url", variant)
+                                child = parse_manifest(effective, info.get("text", "").encode()) if _safe_manifest_url(effective) else None
                                 if child:
                                     manifests[child.url] = child
+                                    remember_redirects(redirects, (variant, child.url))
                                     result["variant_probe"]["kind"] = child.kind
                                     result["variant_probe"]["seconds"] = child.seconds
                                 print("VARIANT_PROBE " + json.dumps(result["variant_probe"]), flush=True)
@@ -376,13 +453,20 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
             result["final_video_states"] = states
             result["playback_seconds"] = max(result["playback_seconds"], observed)
             result["film_video_dimensions"] = result["film_video_dimensions"] or frames
-            result["links"] = choose_playlists(manifests)
+            master_candidates = choose_master_candidates(manifests, redirects)
+            result["master_verified"] = bool(master_candidates)
+            result["capture_verified"] = bool(master_candidates and result["film_video_dimensions"])
+            result["links"] = ([master_candidates[0]["url"]] if master_candidates else []) if master_only else choose_playlists(manifests, redirects)
             if on_capture and result["links"]:
-                # Preserve the successful CI control sequence and deliver candidates
-                # only once a film-length HLS VOD has actually been observed.
-                on_capture([{"url": u, "kind": manifests[u].kind,
-                             "seconds": manifests[u].seconds, "variants": len(manifests[u].variants)}
-                            for u in result["links"]])
+                if master_only:
+                    selected = master_candidates[0]
+                    print("MASTER_VERIFIED " + json.dumps({k:v for k,v in selected.items() if k != "url"}), flush=True)
+                    on_capture([selected])
+                else:
+                    # Legacy diagnostics retain media playlist metadata.
+                    on_capture([{"url": u, "kind": manifests[u].kind,
+                                 "seconds": manifests[u].seconds, "variants": len(manifests[u].variants)}
+                                for u in result["links"]])
                 if hold_seconds:
                     page.wait_for_timeout(hold_seconds * 1000)
                 break
@@ -395,7 +479,7 @@ def scrape_open_film(url: str = FILM, *, max_wait: int = 170, on_capture=None, h
             if result["capture_verified"] and result["playback_seconds"] >= 3:
                 break
             page.wait_for_timeout(1000)
-        if not result["capture_verified"]:
+        if not result["capture_verified"] and not (master_only and result["master_verified"]):
             # Do not publish an uncorroborated ad or other manifest as a film stream.
             result["unconfirmed_candidates"] = result["links"]
             result["links"] = []

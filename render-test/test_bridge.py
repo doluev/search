@@ -39,17 +39,24 @@ class BridgeTest(unittest.TestCase):
         self.assertEqual(app.accept_bridge("100.1",{"event":"begin"})[1],200)
         jid=app.BRIDGE_RUNS["100.1"]
         self.assertEqual(app.accept_bridge("200.1",{"event":"begin"})[1],409)
-        links=[{"url":"https://example.test/m.m3u8?temporary_token=x","kind":"master","seconds":0},
-               {"url":"https://example.test/v.m3u8?temporary_token=y","kind":"film-length-vod","seconds":888}]
+        links=[{"url":"https://example.test/m.m3u8?temporary_token=x","kind":"master",
+                "seconds":888,"variants":3,"confirmed_variants":1}]
+        variant={"url":"https://example.test/v.m3u8?temporary_token=y","kind":"film-length-vod","seconds":888}
         ready={"event":"ready","links":links,"captured":time.time()}
         self.assertEqual(app.accept_bridge("100.2",ready)[1],404)
         self.assertEqual(app.accept_bridge("100.1",dict(ready,captured=time.time()-60))[1],400)
-        self.assertEqual(app.accept_bridge("100.1",dict(ready,links=links[:1]))[1],400)
+        self.assertEqual(app.accept_bridge("100.1",dict(ready,links=[variant]))[1],400)
+        self.assertEqual(app.accept_bridge("100.1",dict(ready,links=links+[variant]))[1],400)
+        for bad in (dict(links[0],seconds=30),dict(links[0],seconds=float("nan")),
+                    dict(links[0],confirmed_variants=0),dict(links[0],confirmed_variants=4),
+                    dict(links[0],url="https://example.test/segment.ts")):
+            self.assertEqual(app.accept_bridge("100.1",dict(ready,links=[bad]))[1],400)
         self.assertEqual(app.accept_bridge("100.1",ready)[1],200)
         p=app.bridge_menu()
         self.assertIn("video:resolve:",p["items"][0]["action"])
         self.assertNotIn("temporary_token",str(p))
-        self.assertEqual(app.resolve(jid,1)["url"],links[1]["url"])
+        self.assertEqual(app.resolve(jid,0)["url"],links[0]["url"])
+        self.assertIn("error",app.resolve(jid,1))
         old=app.JOBS[jid]["captured"]
         self.assertEqual(app.accept_bridge("100.1",dict(ready,captured=time.time()))[1],200)
         self.assertEqual(app.JOBS[jid]["captured"],old)

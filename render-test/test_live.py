@@ -19,8 +19,8 @@ class TestLive(unittest.TestCase):
         def fake(**kwargs):
             entered.set()
             kwargs["on_capture"]([
-                {"kind":"master", "url":"https://example.test/master.m3u8?temporary_token=x"},
-                {"kind":"film-length-vod", "url":"https://example.test/variant.m3u8?temporary_token=y"},
+                {"kind":"master", "url":"https://example.test/master.m3u8?temporary_token=x",
+                 "seconds":888,"variants":3,"confirmed_variants":1},
             ])
             done.wait(2)
         jid = "A"*22
@@ -40,9 +40,11 @@ class TestLive(unittest.TestCase):
             self.assertEqual(capture.call_count, 1)
             p=app.job_page(jid)
             self.assertNotIn("temporary_token", str(p))
-            self.assertEqual(len(p["items"]),3)
+            self.assertEqual(len(p["items"]),2)
             self.assertIn("video:resolve:", p["items"][0]["action"])
-            self.assertEqual(app.resolve(jid,1)["url"], "https://example.test/variant.m3u8?temporary_token=y")
+            self.assertEqual(app.resolve(jid,0)["url"], "https://example.test/master.m3u8?temporary_token=x")
+            self.assertIn("error",app.resolve(jid,1))
+            self.assertTrue(capture.call_args.kwargs["master_only"])
             app.JOBS[jid]["captured"] -= app.MAX_LINK_AGE+1
             self.assertIn("error",app.resolve(jid,0))
             done.set()
@@ -50,6 +52,17 @@ class TestLive(unittest.TestCase):
                 if not app.JOBS[jid]["running"]: break
                 time.sleep(.01)
             self.assertFalse(app.JOBS[jid]["running"])
+    def test_variant_only_refused(self):
+        jid = "V"*22
+        def fake(**kwargs):
+            kwargs["on_capture"]([{"kind":"film-length-vod","url":"https://example.test/v.m3u8","seconds":888}])
+        with patch.object(app,"scrape_open_film",side_effect=fake):
+            app.prepare(jid)
+            for _ in range(100):
+                if not app.JOBS[jid]["running"]: break
+                time.sleep(.01)
+            self.assertEqual(app.JOBS[jid]["state"],"failed")
+            self.assertIn("error",app.resolve(jid,0))
     def test_missing_key(self):
         with patch.object(app,"KEY_READY",False):
             self.assertNotIn("prepare-",str(app.content()))

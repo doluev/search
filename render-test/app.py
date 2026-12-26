@@ -1,5 +1,6 @@
 """PIN-gated, on-demand playback test of CC BY 3.0 film Sintel; no media proxy."""
 import hmac
+import math
 import importlib.util
 from importlib.metadata import version
 import sys
@@ -24,7 +25,7 @@ if len(TOKEN) < 20 or not EXPIRY:
 PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = bool(os.environ.get("TINYFISH_API_KEY", "").strip())
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
@@ -50,6 +51,25 @@ def valid_hls(raw):
     if p.scheme != "https" or not p.hostname or p.username or p.password or ".m3u8" not in p.path.lower() or any(ord(c) < 32 for c in raw):
         raise ValueError("Invalid HLS URL")
     return raw
+
+def validated_master(candidates):
+    """Fail closed: exactly one verified Master; never a Variant or segment."""
+    if not isinstance(candidates, list) or len(candidates) != 1:
+        raise ValueError("Expected one master")
+    c = candidates[0]
+    if not isinstance(c, dict) or c.get("kind") != "master":
+        raise ValueError("Missing master")
+    url, seconds = c["url"], c["seconds"]
+    variants, verified = c["variants"], c["confirmed_variants"]
+    if not isinstance(url, str) or len(url) > 8192:
+        raise ValueError("Invalid URL")
+    if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 720 <= seconds <= 1050:
+        raise ValueError("Invalid film duration")
+    if type(variants) is not int or type(verified) is not int or not 1 <= verified <= variants <= 80:
+        raise ValueError("Invalid variant evidence")
+    return {"url": valid_hls(url), "kind": "master", "seconds": seconds,
+            "variants": variants, "confirmed_variants": verified}
+
 
 def tile(title, footer, action, layout="0,0,6,3", **kwargs):
     return {"layout": layout, "title": title, "titleFooter": footer, "action": action, **kwargs}
@@ -125,21 +145,12 @@ def accept_bridge(run, data):
             return {"error":"Run not active"},409
         candidates = data.get("links")
         captured = data.get("captured")
-        if type(captured) not in (int,float) or not -5 <= time.time()-captured <= 30 or not isinstance(candidates,list) or not 1<=len(candidates)<=2:
+        if type(captured) not in (int,float) or not math.isfinite(captured) or not -5 <= time.time()-captured <= 30:
             return {"error":"Invalid or stale capture"},400
-        clean = []
         try:
-            for candidate in candidates:
-                url, kind = candidate["url"],candidate["kind"]
-                if not isinstance(url,str) or len(url)>8192 or kind not in ("master","film-length-vod"):
-                    raise ValueError("Invalid candidate")
-                if kind=="film-length-vod" and not 720<=float(candidate["seconds"])<=1050:
-                    raise ValueError("Invalid duration")
-                clean.append({"url":valid_hls(url),"kind":kind})
-            if not any(c["kind"]=="film-length-vod" for c in clean):
-                raise ValueError("Missing VOD")
+            clean = [validated_master(candidates)]
         except (ValueError,TypeError,KeyError,AttributeError,OverflowError):
-            return {"error":"Invalid candidates"},400
+            return {"error":"Invalid master evidence"},400
         job.update(state="ready",links=clean,captured=min(captured,time.time()))
         print("GITHUB_BRIDGE_READY count="+str(len(clean)),flush=True)
         return {"ok":True},200
@@ -170,16 +181,9 @@ def run_capture(job_id):
                 JOBS[job_id]["phase"] = stage
 
     def captured(candidates):
-        clean = []
-        for candidate in candidates[:4]:
-            try:
-                url = valid_hls(candidate["url"])
-                kind = candidate["kind"]
-                if kind in ("master", "film-length-vod"):
-                    clean.append({"url": url, "kind": kind})
-            except (KeyError, ValueError, TypeError):
-                continue
-        if not clean:
+        try:
+            clean = [validated_master(candidates)]
+        except (KeyError, ValueError, TypeError, OverflowError):
             return
         with JOB_LOCK:
             JOBS[job_id].update(state="ready", links=clean, captured=time.time())
@@ -187,7 +191,7 @@ def run_capture(job_id):
     try:
         # Keep the originating browser alive briefly, without relaying media.
         scrape_open_film(max_wait=MAX_CAPTURE_WAIT, on_capture=captured,
-                         hold_seconds=HOLD_SECONDS, on_progress=progress)
+                         hold_seconds=HOLD_SECONDS, on_progress=progress, master_only=True)
     except Exception as exc:
         # Never log Playwright exceptions: they may contain secret URLs.
         print("LIVE_CAPTURE_ERROR " + type(exc).__name__, flush=True)
@@ -233,12 +237,11 @@ def job_page(job_id):
     if job["state"] == "ready":
         age = max(0, int(time.time() - job["captured"]))
         if age <= MAX_LINK_AGE:
-            items = []
-            for n, link in enumerate(job["links"][:2]):
-                name = "Master HLS" if link["kind"] == "master" else "Variant HLS"
-                items.append(tile(name, "Свежая ссылка • прямая передача",
-                    "video:resolve:" + protected_url(f"resolve-{job_id}-{n}.json"),
-                    layout=f"{6*n},0,6,3", playerLabel="Синтел — " + name))
+            link = job["links"][0]
+            mins, secs = divmod(int(link["seconds"]), 60)
+            items = [tile("Master HLS", f"{mins}:{secs:02d} • {link['confirmed_variants']}/{link['variants']} качеств проверено",
+                          "video:resolve:" + protected_url(f"resolve-{job_id}-0.json"),
+                          layout="0,0,12,3", playerLabel="Синтел — Master HLS")]
             items.append(tile("В меню", "Повторный тест", "content:" + protected_url("content.json"), "0,3,6,2"))
             alive = "браузер ещё открыт" if job["running"] else "браузер уже закрыт"
             return page("Готово — Синтел", items, f"Получено {age} сек. назад • {alive}. Запусти сразу.")
@@ -251,7 +254,7 @@ def resolve(job_id, index):
         job = JOBS.get(job_id)
         if not job or job["state"] != "ready" or time.time()-job["captured"] > MAX_LINK_AGE:
             return {"error": "Ссылка устарела. Запусти новый тест."}
-        if not 0 <= index < len(job["links"]):
+        if index != 0 or len(job["links"]) != 1 or job["links"][0]["kind"] != "master":
             return {"error": "Нет такого варианта"}
         item = job["links"][index]
         print("MSX_RESOLVE " + json.dumps({"kind":item["kind"],"age_s":round(time.time()-job["captured"],1),
@@ -376,7 +379,7 @@ class Handler(BaseHTTPRequestHandler):
         return self.reply({}, 200, True)
 
 if __name__ == "__main__":
-    print("MSX Sintel live test " + VERSION + " (direct HLS, no relay)", flush=True)
+    print("MSX Sintel live test " + VERSION + " (Master-only HLS, no relay)", flush=True)
     print("RUNTIME Python=" + sys.version.split()[0] + " Playwright=" +
           (version("playwright") if CLIENT_READY else "missing"), flush=True)
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()

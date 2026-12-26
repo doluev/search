@@ -1,6 +1,7 @@
 import unittest
 from unittest.mock import patch
-from tinybrowser_probe import FILM, ProbeError, choose_playlists, parse_manifest, scrape_open_film
+from types import SimpleNamespace
+from tinybrowser_probe import FILM, ProbeError, choose_playlists, parse_manifest, scrape_open_film, choose_master_candidates, remember_redirects, request_redirect_chain
 
 HOST = "https://example.test/"
 
@@ -30,6 +31,50 @@ class ManifestTests(unittest.TestCase):
     def test_unmatched_master_not_returned(self):
         m = parse_manifest(HOST+'master.m3u8', b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nvariant.m3u8')
         self.assertEqual(choose_playlists({m.url:m}), [])
+    def test_master_only_across_redirects(self):
+        original = HOST+"child.m3u8?auth=a"
+        middle = HOST+"intermediate.m3u8?auth=b"
+        effective = "https://cdn.example.test/quality.m3u8?auth=c"
+        m = parse_manifest(HOST+"master.m3u8", ("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n"+original).encode())
+        v = parse_manifest(effective, media(888))
+        redirects = {}
+        remember_redirects(redirects, (original, middle, effective))
+        self.assertEqual(choose_master_candidates({m.url:m, v.url:v}, redirects),
+                         [{"url":m.url,"kind":"master","seconds":888,"variants":1,"confirmed_variants":1}])
+        self.assertEqual(choose_master_candidates({v.url:v}, redirects), [])
+    def test_exact_token_no_guess(self):
+        m = parse_manifest(HOST+"master.m3u8", b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nchild.m3u8?auth=a')
+        v = parse_manifest(HOST+"child.m3u8?auth=b", media(888))
+        self.assertEqual(choose_master_candidates({m.url:m,v.url:v}), [])
+    def test_ambiguous_redirect_rejected(self):
+        child=HOST+"child.m3u8"
+        one=HOST+"one.m3u8"; two=HOST+"two.m3u8"
+        m=parse_manifest(HOST+"master.m3u8", b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nchild.m3u8')
+        v=parse_manifest(one,media(888)); redirects={}
+        remember_redirects(redirects,(child,one))
+        remember_redirects(redirects,(child,two))
+        self.assertEqual(choose_master_candidates({m.url:m,v.url:v},redirects),[])
+    def test_effective_master_base(self):
+        url="https://cdn.example.test/path/master.m3u8"
+        m=parse_manifest(url,b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nchild.m3u8')
+        v=parse_manifest("https://cdn.example.test/path/child.m3u8",media(888))
+        self.assertEqual(choose_master_candidates({m.url:m,v.url:v})[0]["url"],url)
+    def test_ad_child_cannot_validate_master(self):
+        m=parse_manifest(HOST+"master.m3u8",b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nad.m3u8')
+        self.assertIsNone(parse_manifest(HOST+"ad.m3u8",media(20)))
+        full=parse_manifest(HOST+"unrelated.m3u8",media(888))
+        self.assertEqual(choose_master_candidates({m.url:m,full.url:full}),[])
+    def test_variant_evidence_counts(self):
+        m=parse_manifest(HOST+"master.m3u8",b'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nb.m3u8')
+        a=parse_manifest(HOST+"a.m3u8",media(888))
+        c=choose_master_candidates({m.url:m,a.url:a})[0]
+        self.assertEqual((c["confirmed_variants"],c["variants"]),(1,2))
+    def test_request_chain_and_bad_scheme(self):
+        orig=SimpleNamespace(url=HOST+"start.m3u8",redirected_from=None)
+        final=SimpleNamespace(url=HOST+"final.m3u8",redirected_from=orig)
+        self.assertEqual(request_redirect_chain(final),(orig.url,final.url))
+        orig.url="http://example.test/unsafe.m3u8"
+        self.assertEqual(request_redirect_chain(final),())
     def test_no_non_https(self):
         self.assertIsNone(parse_manifest('http://example.test/f.m3u8', media(888)))
     def test_no_arbitrary_film(self):
