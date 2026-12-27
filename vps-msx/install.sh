@@ -49,11 +49,12 @@ if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.8"
+VERSION = "2.0.9"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
 JOBS = {}
+STREAM_TTL = 100
 def valid_hls(raw):
     p = urlsplit(raw)
     if p.scheme != "https" or not p.hostname or p.username or p.password or ".m3u8" not in p.path.lower() or any(ord(c) < 32 for c in raw):
@@ -197,13 +198,16 @@ def catalog_view(params,new=False,head=False):
     return result_page(title,movies,note,nav)
 
 
-def movie_page(key,head=False):
+def movie_page(key,head=False,prefetch=True):
     movie=catalog.lookup(key)
     if not head:print("MSX_UI_MOVIE found="+str(bool(movie)),flush=True)
     back=tile("Новый поиск","",search_action(),layout="0,4,12,2")
     if not movie:return page("Карточка устарела",[back])
     if movie.page and not movie.streams:
         serial="/serial/" in movie.page
+        # Card GET begins preparation; it never selects or starts playback.
+        if prefetch and not head and not serial:
+            ensure_job(key,movie,0,0,reuse=True)
         detail=({'poster':movie.poster,'description':'','genre':'','year':movie.year,'info':movie.info} if head else cinema.details(movie))
         action=link(key)
         poster={"type":"default","layout":"0,0,4,6","imageFiller":"fit","imageOverlay":0,"color":"#101c2c","round":True,"action":action}
@@ -215,9 +219,19 @@ def movie_page(key,head=False):
         items=[poster,meta,summary,cinema.control(BASE,"4,4,4,1","Поиск","search",search_action()),cinema.control(BASE,"8,4,4,1","Каталог","catalog",screen("catalog.json")),play]
         return explicit_page(movie.title,items)
     if movie.streams:
-        items=[tile(label,"Выбрать качество",screen(f"stream-{key}-{i}.json"),layout=f"{4*(i%3)},{i//3},4,1") for i,(label,_) in enumerate(movie.streams)]
+        options=quality_options(movie.streams)
+        if len(options)==1:
+            i,label=options[0]
+            return page(movie.title,[tile("Смотреть",label,screen(f"stream-{key}-{i}.json"),layout="0,0,12,3",focus=True),back])
+        items=[tile(label,"",screen(f"stream-{key}-{i}.json"),layout=f"{4*(n%3)},{n//3},4,1") for n,(i,label) in enumerate(options)]
         return page(movie.title,items+[back],"Выберите качество")
     return page(movie.title,[back])
+
+
+def quality_options(values):
+    """Expose concrete qualities, preserving the original HLS option indices."""
+    explicit=[(i,v[0]) for i,v in enumerate(values) if v[0].strip().casefold()!="авто"]
+    return explicit or ([(0,"Исходное качество")] if values else [])
 
 
 def playback_tile(movie,label,url,season=0,episode=0):
@@ -225,7 +239,7 @@ def playback_tile(movie,label,url,season=0,episode=0):
     title=catalog.clean(movie.title,120) or "Видео"
     if season:title+=f" · Сезон {season}"
     if episode:title+=f" · Серия {episode}"
-    return tile("Воспроизвести",label,"video:"+url,layout="0,0,12,3",playerLabel=title,
+    return tile("Воспроизвести",label,"video:"+url,layout="0,0,12,3",playerLabel=title,focus=True,execute=True,
         properties={"trigger:back":"player:stop","trigger:background":"player:stop",
                     "button:content:icon":"pageview","button:content:action":"player:stop"})
 
@@ -234,10 +248,12 @@ def stream_page(key,index):
     movie=catalog.lookup(key)
     if not movie or not 0<=index<len(movie.streams):
         return page("Поток не найден",[tile("Новый поиск","",search_action())])
-    label,_=movie.streams[index]
-    return page(movie.title+" — "+label,[
-        playback_tile(movie,label,movie.streams[index][1]),
-        tile("Выбрать другое качество","","content:"+protected_url("movie-"+key+".json"),layout="0,3,12,2")])
+    label=movie.streams[index][0]
+    if label.strip().casefold()=="авто":label="Исходное качество"
+    items=[playback_tile(movie,label,movie.streams[index][1])]
+    if len(quality_options(movie.streams))>1:
+        items.append(tile("Выбрать другое качество","",screen("movie-"+key+".json"),layout="0,3,12,2"))
+    return page(movie.title+" — "+label,items)
 
 
 def play_stream(key,index,head=False):
@@ -271,21 +287,35 @@ def worker(job):
         with JOB_LOCK:job.update(done=time.monotonic(),running=False)
         job["event"].set()
 
+def ensure_job(key,movie,season,episode,reuse=False):
+    """Start at most one Chromium worker; reuse fresh preparation for this film."""
+    with JOB_LOCK:
+        for j in reversed(JOBS.values()):
+            if (key,season,episode)!=(j["key"],j["season"],j["episode"]):
+                continue
+            if j["running"]:
+                return j["id"]
+            if (reuse and "error" not in j and j.get("data",(None,))[0]=="streams"
+                    and j["data"][1] and time.monotonic()-j["done"]<STREAM_TTL):
+                return j["id"]
+            break
+        if any(j["running"] for j in JOBS.values()):
+            return None
+        while len(JOBS)>=12:del JOBS[next(iter(JOBS))]
+        ident=secrets.token_urlsafe(16)
+        j=dict(movie=movie,key=key,season=season,episode=episode,id=ident,running=True,event=threading.Event(),stage="Запуск Chromium",started=time.monotonic())
+        JOBS[ident]=j
+        threading.Thread(target=worker,args=(j,),daemon=True).start()
+        return ident
+
 def pick(key,season,episode,head=False):
     m=catalog.lookup(key)
     if not m or not m.page or (episode and not season) or (season and '/serial/' not in m.page):
         return page("Выберите фильм заново",[tile("Поиск","",search_action())])
     if head:return {}
-    with JOB_LOCK:
-        for j in JOBS.values():
-            if j["running"]:
-                if (key,season,episode)==(j["key"],j["season"],j["episode"]):return progress(j["id"])
-                return page("Уже загружается другой фильм",[tile("Повторить","",link(key,season,episode))])
-        while len(JOBS)>=12:del JOBS[next(iter(JOBS))]
-        ident=secrets.token_urlsafe(16)
-        j=dict(movie=m,key=key,season=season,episode=episode,id=ident,running=True,event=threading.Event(),stage="Запуск Chromium",started=time.monotonic())
-        JOBS[ident]=j
-        threading.Thread(target=worker,args=(j,),daemon=True).start()
+    ident=ensure_job(key,m,season,episode,reuse="/serial/" not in m.page)
+    if not ident:
+        return page("Уже загружается другой фильм",[tile("Повторить","",link(key,season,episode))])
     return wait_status(ident)
 
 def wait_status(ident):
@@ -310,8 +340,12 @@ def progress(ident):
         return page(title,[retry],{"ambiguous":"Несколько потоков. Выбрать однозначно не удалось.","selection":"Плеер не показал список или HLS.","page":"Страница недоступна.","source_auth":"Ссылка найдена, но CDN отказал в доступе к HLS (401/403).","index_auth":"CDN отказал в доступе к вложенному HLS (401/403).","index_missing":"Мастер найден, но медиаплейлист не подтверждён."}.get(j['error'],"Ошибка плеера · "+j['error']))
     kind,values=j['data']
     if kind=='streams':
-        if time.monotonic()-j['done']>100:return page(title,[retry],"Обновите ссылку")
-        items=[{"title":v[0],"action":"content:"+protected_url(f"select-{ident}-{i}.json")} for i,v in enumerate(values)]
+        if time.monotonic()-j['done']>=STREAM_TTL:return page(title,[retry],"Обновите ссылку")
+        options=quality_options(values)
+        if not options:return page(title,[retry],"Нет доступных вариантов качества")
+        if len(options)==1:
+            return output("select",ident,options[0][0],False)
+        items=[{"title":label,"action":"content:"+protected_url(f"select-{ident}-{i}.json")} for i,label in options]
         hint="Выберите качество"
     else:
         seasons=kind=='seasons'
@@ -344,15 +378,17 @@ def output(op,ident,index,head):
             if index not in j.get('selected',set()) or not playlist:return None
             if not head:print("MSX_PLAYLIST_REQUEST",index,flush=True)
             return localize(playlist,j)
-        if time.monotonic()-j['done']>100:
-            return progress(ident) if op=='select' else {"error":"Обновите ссылку"}
+        if time.monotonic()-j['done']>=STREAM_TTL:
+            return page(j["movie"].title,[tile("Повторить","",link(j["key"],j["season"],j["episode"]))],"Обновите ссылку") if op=='select' else {"error":"Обновите ссылку"}
         if op=='select':
             if not head:j.setdefault('selected',set()).add(index)
             target=protected_url(f"single-{ident}-{index}.m3u8")
             print("MSX_QUALITY",index,flush=True)
-            return page(j['movie'].title+" · "+label,[
-              playback_tile(j["movie"],label,target,j.get("season",0),j.get("episode",0)),
-              tile("Сменить качество","","content:"+status_url(ident),layout="0,3,12,2")])
+            if label.strip().casefold()=="авто":label="Исходное качество"
+            items=[playback_tile(j["movie"],label,target,j.get("season",0),j.get("episode",0))]
+            if len(quality_options(j["data"][1]))>1:
+                items.append(tile("Сменить качество","","content:"+status_url(ident),layout="0,3,12,2"))
+            return page(j["movie"].title+" · "+label,items)
         if not head:j.setdefault('selected',set()).add(index)
         return {"url":protected_url(f"single-{ident}-{index}.m3u8")}
 
@@ -401,9 +437,10 @@ class Handler(BaseHTTPRequestHandler):
             with JOB_LOCK:
                 j=next(reversed(JOBS.values()),None)
                 if j and not j["running"] and j.get("data",(None,))[0]=="streams" and time.monotonic()-j["done"]<100:
-                    if not head:j.setdefault("selected",set()).update(range(len(j["data"][1])))
+                    options=quality_options(j["data"][1])
+                    if not head:j.setdefault("selected",set()).update(i for i,_ in options)
                     return self.reply({"title":j["movie"].title,"season":j["season"],"episode":j["episode"],
-                        "links":[{"quality":v[0],"url":protected_url(f"single-{j['id']}-{i}.m3u8")} for i,v in enumerate(j["data"][1])]},head=head)
+                        "links":[{"quality":label,"url":protected_url(f"single-{j['id']}-{i}.m3u8")} for i,label in options]},head=head)
                 return self.reply({"error":"Нет свежих ссылок"},head=head)
         if action == "start.json":
             return self.reply({"name":"Dōruwa • Кинотеатр", "version":VERSION,
@@ -420,7 +457,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(result_page("Доступные HLS",catalog.local_library()),head=head)
         match = re.fullmatch(r"movie-([A-Za-z0-9_-]{22})\.json",action)
         if match:
-            return self.reply(movie_page(match[1],head),head=head)
+            return self.reply(movie_page(match[1],head,prefetch=parse_qs(url.query).get("prefetch",["1"])[0]!="0"),head=head)
         match = re.fullmatch(r"stream-([A-Za-z0-9_-]{22})-([0-7])\.json",action)
         if match:
             return self.reply(stream_page(match[1],int(match[2])),head=head)
@@ -1492,7 +1529,7 @@ def follow(item):
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.8'
+    assert start['version']=='2.0.9'
     menu=follow({'action':start['parameter']})
     assert menu['headline']=='Кинотеатр'
     assert 'search.json?' in items_of(menu)[0]['action']
@@ -1503,7 +1540,7 @@ def check():
     assert isinstance(results.get('template'),dict) and isinstance(results.get('items'),list) and 'pages' not in results
     print("MSX_SEARCH=OK CARDS="+str(len(items_of(results))),flush=True)
     card=next(x for x in items_of(results) if x['title']=='Синтел')
-    detail=follow(card)
+    detail=get(card['action'][8:]+'?prefetch=0')
     assert 'items' not in detail and detail.get('pages')
     play=next(x for x in items_of(detail) if x.get('headline')=='Смотреть')
     assert '/pick-' in play['action']
@@ -1515,12 +1552,17 @@ def check():
         if first['title']!='Обновить':break
         print("MSX_WAIT="+first['titleFooter'],flush=True)
         page=follow(first)
-    if page['hint']!='Выберите качество':
+    if page['hint']=='Выберите качество':
+        assert all(x['title']!='Авто' for x in page['items'])
+        selected=follow(page['items'][0])
+    elif page.get('items') and page['items'][0]['action'].startswith('video:'):
+        selected=page
+    else:
         print('HLS_FAIL='+page.get('hint','unknown'))
         return
-    selected=follow(page['items'][min(len(page['items'])-1,1)])
     item=selected['items'][0]
     assert item['action'].startswith('video:https://')
+    assert item.get('focus') is True and item.get('execute') is True
     assert item.get('playerLabel')=='Синтел'
     assert item.get('properties',{}).get('trigger:back')=='player:stop'
     assert item.get('properties',{}).get('trigger:background')=='player:stop'
@@ -1645,7 +1687,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.8"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.9"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
