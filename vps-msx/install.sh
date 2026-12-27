@@ -24,7 +24,7 @@ install -d -m 700 /etc/doruwa-msx
 stage=$(mktemp -d "$root/releases/r.XXXXXXXX")
 chmod 755 "$stage"
 cat > "$stage/msx_app.py" <<'END_FILE'
-"""PIN-gated MSX search and licensed HLS test; no media proxy."""
+"""MSX search and HLS service; no interactive login."""
 import hmac
 import math
 import importlib.util
@@ -42,18 +42,16 @@ from urllib.parse import parse_qs, urlsplit, urljoin
 import catalog
 import player
 TOKEN = os.environ.get("MSX_TOKEN", "")
-PIN = os.environ.get("MSX_PIN", "")
 BASE = os.environ.get("MSX_BASE", "http://127.0.0.1:10000").rstrip("/")
 if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
-PIN_ENABLED = len(PIN) == 8 and PIN.isascii() and PIN.isdigit()
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
-PIN_LOCK, JOB_LOCK = threading.Lock(), threading.RLock()
-FAILURES, JOBS = [], {}
+JOB_LOCK = threading.RLock()
+JOBS = {}
 def valid_hls(raw):
     p = urlsplit(raw)
     if p.scheme != "https" or not p.hostname or p.username or p.password or ".m3u8" not in p.path.lower() or any(ord(c) < 32 for c in raw):
@@ -239,34 +237,6 @@ def output(op,ident,index,head):
         return {"url":protected_url(f"single-{ident}-{index}.m3u8") if playlist else url}
 
 
-def input_result(message):
-    return {"headline": "Dōruwa MSX", "hint": message,
-            "template": {"type": "separate", "layout": "0,0,8,2"}, "items": []}
-
-def unlock(value, head=False):
-    if not PIN_ENABLED:
-        return input_result("PIN не задан")
-    if len(value) != 8 or not value.isascii() or not value.isdigit():
-        return input_result("Введите 8 цифр и подтвердите")
-    with PIN_LOCK:
-        now = time.monotonic()
-        FAILURES[:] = [t for t in FAILURES if now - t < 300]
-        if len(FAILURES) >= 10:
-            return input_result("Слишком много попыток. Подождите 5 минут")
-        if not hmac.compare_digest(value, PIN):
-            FAILURES.append(now)
-            return input_result("Неверный код")
-    result = content()
-    result["template"]["decompress"] = True
-    return result
-
-def entry():
-    return {"type": "pages", "headline": "Dōruwa MSX • " + VERSION,
-        "template": {"type": "button", "layout": "0,0,6,3"},
-        "items": [{"icon": "password", "label": "Ввести код",
-                   "action": "content:request:interaction:" + BASE +
-                   "/msx/unlock?input={INPUT}|secret:8|en|Код доступа@https://msx.benzac.de/interaction/input.html"}]}
-
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -295,10 +265,8 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/msx/start.json", "/msx/entry.json", "/msx/unlock"):
             if path in ("/", "/msx/start.json"):
                 return self.reply({"name":"Dōruwa MSX • VPS NL", "version":VERSION,
-                    "parameter":"content:" + BASE + "/msx/entry.json"}, head=head)
-            if path == "/msx/entry.json":
-                return self.reply(entry(), head=head)
-            return self.reply(unlock(parse_qs(url.query).get("input", [""])[0], head), head=head)
+                    "parameter":"content:" + protected_url("content.json")}, head=head)
+            return self.reply(content(), head=head)
         parts = path.split("/")
         if len(parts) != 4 or parts[1] != "t" or not parts[2].isascii() or not hmac.compare_digest(parts[2], TOKEN):
             return self.reply({"error":"Not found"}, 404, head)
@@ -933,9 +901,8 @@ def follow(item):
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.0'
-    assert follow({'action':start['parameter']})['items']
-    menu=get(base+'/msx/unlock?input='+conf['MSX_PIN'])
+    assert start['version']=='2.0.1'
+    menu=follow({'action':start['parameter']})
     assert 'search.json?' in menu['items'][0]['action']
     print('MSX_MENU=OK',flush=True)
     if 'live' not in sys.argv:return
@@ -1012,7 +979,6 @@ if [ ! -e "$conf" ]; then
     python3 - "$host" <<'PY' > "$conf"
 import secrets,sys
 print("MSX_TOKEN="+secrets.token_urlsafe(32))
-print("MSX_PIN="+str(secrets.randbelow(10**8)).zfill(8))
 print("MSX_BASE=https://"+sys.argv[1]+":9444")
 print("PORT=18081")
 PY
@@ -1076,7 +1042,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.0"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.1"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
@@ -1090,7 +1056,7 @@ with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeo
 LINKS
 chmod 600 /root/doruwa-msx-links.py
 echo "SERVICE=active HTTPS=OK MSX=$host:9444"
-echo "PIN is private: grep ^MSX_PIN= /etc/doruwa-msx/access.env"
+echo "MSX opens without PIN"
 echo "Checking Sintel through the MSX interface"
 python3 "$stage/check.py" live || echo LIVE_CHECK_FAILED
 journalctl -u doruwa-msx.service -n 25 -o cat --no-pager | grep -E '^(MSX_|PLAYER_TIMEOUT|MANIFEST_READ_ERROR)' || true
