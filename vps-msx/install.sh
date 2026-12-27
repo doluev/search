@@ -49,7 +49,7 @@ if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.6"
+VERSION = "2.0.7"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
@@ -76,7 +76,7 @@ def status_url(job_id):
 def search_action(language="ru"):
     language="en" if language=="en" else "ru"
     return ("content:request:interaction:"+protected_url("search.json")+
-            "?input={INPUT}|default|"+language+"|Поиск фильма||||Введите название@https://msx.benzac.de/interaction/input.html")
+            "?input={INPUT}|default|"+language+"|Фильмы и сериалы@https://msx.benzac.de/interaction/input.html")
 
 
 def screen(endpoint,**params):
@@ -104,7 +104,7 @@ def content(head=False):
         if job:nav.append(("Текущая сессия","history","content:"+status_url(job["id"])))
         width=12//len(nav)
         items.extend(cinema.control(BASE,f"{i*width},5,{width},1",title,icon,dest) for i,(title,icon,dest) in enumerate(nav))
-        pages.append({"action":"settings:rounded_style:1","items":cinema.focus_style(items,BASE)})
+        pages.append({"items":cinema.focus_style(items,BASE)})
     return cinema.decorate({"type":"pages","headline":"Кинотеатр","hint":note,"pages":pages},BASE)
 
 
@@ -119,16 +119,38 @@ def result_page(headline,movies,note="",options=None):
     return data
 
 
+def search_results(headline,movies,note="",options=None):
+    items=[]
+    for movie in list(movies)[:10]:
+        item=cinema.poster_card(BASE,movie,card_action(movie),"0,0,3,4")
+        # A templated item must inherit its position from the root template.
+        for field in ("layout","type","selection","id"):
+            item.pop(field,None)
+        items.append(item)
+    if not items:items=[{"title":"Ничего не найдено","icon":"search","action":search_action()}]
+    data=cinema.decorate({"type":"pages","headline":headline,"hint":note,
+        "template":{"type":"separate","layout":"0,0,3,4","imageFiller":"fit","imageOverlay":0,"enumerate":False},"items":items},BASE)
+    if options:data['options']={"type":"list","caption":"Сортировка / Menu","template":{"type":"button","layout":"0,0,6,1"},"items":options}
+    return data
+
+
 def search_page(query,sort="relevance"):
     query=catalog.clean(query,80)
     movies,note=catalog.search(query)
+    print("MSX_UI_SEARCH results="+str(len(movies)),flush=True)
     if sort=="year":movies=sorted(movies,key=lambda m:(cinema.year_of(m),cinema.rating_of(m)),reverse=True)
     elif sort=="rating":movies=sorted(movies,key=lambda m:cinema.rating_of(m),reverse=True)
     else:sort="relevance"
     options=[{"title":label,"action":screen("search.json",input=query,sort=value)}
              for value,label in (("relevance","По релевантности"),("year","По году"),("rating","По рейтингу")) if value!=sort]
     options.append({"title":"Новый поиск","action":search_action()})
-    return result_page(query or "Поиск",movies,note or ("" if movies else "Ничего не найдено."),options)
+    return search_results(query or "Поиск",movies,note or ("" if movies else "Ничего не найдено."),options)
+
+
+def explicit_page(headline,items,hint=""):
+    # Non-templated items with manual layouts belong in pages, never root items.
+    return cinema.decorate({"type":"pages","headline":headline,"hint":hint,
+        "pages":[{"items":cinema.focus_style(items,BASE)}]},BASE)
 
 
 def catalog_view(params,new=False,head=False):
@@ -148,7 +170,7 @@ def catalog_view(params,new=False,head=False):
                  ("Сбросить фильтры","settings",screen("catalog.json",kind=kind)),
                  ("Показать","play-circle",dest(view="results",page=1))]
         items=[cinema.control(BASE,f"{6*(i%2)},{i//2},6,1",title,icon,action,cinema.PRIMARY if i==7 else cinema.PANEL) for i,(title,icon,action) in enumerate(entries)]
-        return cinema.decorate({"type":"pages","headline":"Каталог • фильтры","items":cinema.focus_style(items,BASE)},BASE)
+        return explicit_page("Каталог • фильтры",items)
     if view!='results':
         if view=='year': choices=[("","Любой")]+[(str(y),str(y)) for y in range(time.gmtime().tm_year+1,1899,-1)]
         elif view=='country':choices=list(cinema.COUNTRIES.items())
@@ -177,6 +199,7 @@ def catalog_view(params,new=False,head=False):
 
 def movie_page(key,head=False):
     movie=catalog.lookup(key)
+    if not head:print("MSX_UI_MOVIE found="+str(bool(movie)),flush=True)
     back=tile("Новый поиск","",search_action(),layout="0,4,12,2")
     if not movie:return page("Карточка устарела",[back])
     if movie.page and not movie.streams:
@@ -190,7 +213,7 @@ def movie_page(key,head=False):
         summary={"type":"space","layout":"4,1,8,3","color":"#132438","text":"{txt:msx-white:"+detail['description']+"}"} if detail['description'] else {"type":"space","layout":"4,1,8,3","color":"#132438"}
         play={"type":"default","layout":"4,5,8,1","headline":"Сезоны и серии" if serial else "Смотреть","image":cinema.icon_url(BASE,"play-circle"),"imageWidth":1,"imageFiller":"fit","centration":"text","alignment":"text-center","color":cinema.PRIMARY,"wrapperColor":cinema.PRIMARY,"focus":True,"action":action}
         items=[poster,meta,summary,cinema.control(BASE,"4,4,4,1","Поиск","search",search_action()),cinema.control(BASE,"8,4,4,1","Каталог","catalog",screen("catalog.json")),play]
-        return cinema.decorate({"type":"pages","headline":movie.title,"items":cinema.focus_style(items,BASE)},BASE)
+        return explicit_page(movie.title,items)
     if movie.streams:
         items=[tile(label,"Выбрать качество",screen(f"stream-{key}-{i}.json"),layout=f"{4*(i%3)},{i//3},4,1") for i,(label,_) in enumerate(movie.streams)]
         return page(movie.title,items+[back],"Выберите качество")
@@ -359,7 +382,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/msx/start.json", "/msx/entry.json", "/msx/unlock"):
             if path in ("/", "/msx/start.json"):
                 return self.reply({"name":"Dōruwa • Кинотеатр", "version":VERSION,
-                    "parameter":"content:" + protected_url("content.json")}, head=head)
+                    "parameter":"content:" + protected_url("content.json?v="+VERSION)}, head=head)
             return self.reply(content(head), head=head)
         parts = path.split("/")
         if len(parts) != 4 or parts[1] != "t" or not parts[2].isascii() or not hmac.compare_digest(parts[2], TOKEN):
@@ -375,12 +398,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply({"error":"Нет свежих ссылок"},head=head)
         if action == "start.json":
             return self.reply({"name":"Dōruwa • Кинотеатр", "version":VERSION,
-                               "parameter":"content:" + protected_url("content.json")}, head=head)
+                               "parameter":"content:" + protected_url("content.json?v="+VERSION)}, head=head)
         if action == "content.json":
+            if not head:print("MSX_UI_HOME",flush=True)
             return self.reply(content(head), head=head)
         if action == "search.json":
             params=parse_qs(url.query)
-            return self.reply(result_page("Поиск",[]) if head else search_page(params.get("input",[""])[0],params.get("sort",["relevance"])[0]),head=head)
+            return self.reply(search_results("Поиск",[]) if head else search_page(params.get("input",[""])[0],params.get("sort",["relevance"])[0]),head=head)
         if action in ("catalog.json","new.json"):
             return self.reply(catalog_view(parse_qs(url.query,keep_blank_values=True),new=action=="new.json",head=head),head=head)
         if action == "library.json":
@@ -474,36 +498,30 @@ def backdrop(base): return base+'/ui/backdrop.svg'
 def decorate(data,base):
     data.setdefault('background',backdrop(base))
     data.setdefault('transparent',False)
+    # The catalog keys are short-lived; never reuse an old page after restart.
+    data.setdefault('cache',False)
+    data.setdefault('reuse',False)
     if 'template' in data:
         data['template'].setdefault('color',CARD)
         data['template'].setdefault('round',True)
     return data
 
 def control(base,layout,title,icon,action,color=PANEL):
-    return {'type':'control','layout':layout,'label':title,'color':color,
-            'image':icon_url(base,icon),'imageFiller':'fit','round':2,'action':action}
+    # Use a normal MSX content item, exactly as with the working 2.0.5 actions.
+    return {'type':'default','layout':layout,'title':title,'color':color,
+            'image':icon_url(base,icon),'imageWidth':0.8,'imageFiller':'fit',
+            'imageOverlay':0,'round':True,'action':action}
 
 def focus_style(items,base):
-    """Use the original selection actions to reset and highlight named controls."""
-    controls=[]
-    prefix=base+'/ui/icon/'
-    for i,item in enumerate(items):
-        if item.get('action'): item['id']='ui-'+str(i)
-        if item.get('type')=='control' or (item.get('type')=='default' and item.get('headline') and item.get('image','').startswith(prefix)):
-            if item.get('image','').startswith(prefix) and item.get('action'): controls.append(item)
-    for selected in items:
-        if not selected.get('id'):continue
-        updates=[]
-        for item in controls:
-            active=item is selected
-            icon=item['image'].rsplit('/',1)[1].removesuffix('.svg')
-            field='label' if item['type']=='control' else 'headline'
-            label=item[field]
-            updates.append({'action':'update:content:'+item['id'],'data':{
-                field:'{col:'+ACCENT+'}'+label+'{col}' if active else label,
-                'image':icon_url(base,icon,active),'color':ACTIVE if active else item['color']}})
-        if updates: selected.setdefault('selection',{}).update({'action':'data','data':{'actions':updates}})
+    # Do not execute actions on focus. Standard MSX selection is sufficient;
+    # in particular do not reuse IDs across pages or update another page.
+    for item in items:
+        item.pop('id',None)
+        selection=item.get('selection')
+        if isinstance(selection,dict):
+            selection.pop('action',None);selection.pop('data',None)
     return items
+
 
 def year_of(movie):
     match=re.search(r'(?:19|20)\d{2}',movie.year or '')
@@ -1454,25 +1472,35 @@ def get(u):
     if not u.startswith(base+'/'):raise ValueError('unexpected address')
     with urllib.request.urlopen('http://127.0.0.1:18081'+u[len(base):],timeout=18) as res:return json.load(res)
 def items_of(data):
-    return data['items'] if 'items' in data else [item for p in data.get('pages',[]) for item in p.get('items',[])]
+    if 'template' in data and isinstance(data.get('items'),list):
+        assert 'pages' not in data
+        return data['items']
+    assert 'items' not in data and isinstance(data.get('pages'),list)
+    return [item for p in data['pages'] for item in p['items']]
 def follow(item):
     action=item['action']
     if not action.startswith('content:'):raise ValueError('no content action')
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.6'
+    assert start['version']=='2.0.7'
     menu=follow({'action':start['parameter']})
     assert menu['headline']=='Кинотеатр'
     assert 'search.json?' in items_of(menu)[0]['action']
     assert menu.get('background','').endswith('/ui/backdrop.svg')
     print('MSX_MENU=OK',flush=True)
-    if 'live' not in sys.argv:return
     q=items_of(menu)[0]['action'].split('interaction:',1)[1].split('|')[0].replace('{INPUT}',urllib.parse.quote('Синтел'))
     results=get(q)
-    print("SEARCH_CARDS="+str(len(items_of(results))),flush=True)
+    assert isinstance(results.get('template'),dict) and isinstance(results.get('items'),list) and 'pages' not in results
+    print("MSX_SEARCH=OK CARDS="+str(len(items_of(results))),flush=True)
     card=next(x for x in items_of(results) if x['title']=='Синтел')
-    page=follow(items_of(follow(card))[0])
+    detail=follow(card)
+    assert 'items' not in detail and detail.get('pages')
+    play=next(x for x in items_of(detail) if x.get('headline')=='Смотреть')
+    assert '/pick-' in play['action']
+    print('MSX_CARD=OK',flush=True)
+    if 'live' not in sys.argv:return
+    page=follow(play)
     for _ in range(14):
         first=page['items'][0]
         if first['title']!='Обновить':break
@@ -1603,7 +1631,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.6"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.7"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
