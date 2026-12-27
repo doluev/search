@@ -49,7 +49,7 @@ if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.7"
+VERSION = "2.0.8"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
@@ -220,14 +220,23 @@ def movie_page(key,head=False):
     return page(movie.title,[back])
 
 
+def playback_tile(movie,label,url,season=0,episode=0):
+    """Keep the native HLS URL; explicitly label and stop the MSX player on exit."""
+    title=catalog.clean(movie.title,120) or "Видео"
+    if season:title+=f" · Сезон {season}"
+    if episode:title+=f" · Серия {episode}"
+    return tile("Воспроизвести",label,"video:"+url,layout="0,0,12,3",playerLabel=title,
+        properties={"trigger:back":"player:stop","trigger:background":"player:stop",
+                    "button:content:icon":"pageview","button:content:action":"player:stop"})
+
+
 def stream_page(key,index):
     movie=catalog.lookup(key)
     if not movie or not 0<=index<len(movie.streams):
         return page("Поток не найден",[tile("Новый поиск","",search_action())])
     label,_=movie.streams[index]
     return page(movie.title+" — "+label,[
-        tile("Воспроизвести",label,"video:"+movie.streams[index][1],
-             layout="0,0,12,3",playerLabel=movie.title+" — "+label),
+        playback_tile(movie,label,movie.streams[index][1]),
         tile("Выбрать другое качество","","content:"+protected_url("movie-"+key+".json"),layout="0,3,12,2")])
 
 
@@ -342,7 +351,7 @@ def output(op,ident,index,head):
             target=protected_url(f"single-{ident}-{index}.m3u8")
             print("MSX_QUALITY",index,flush=True)
             return page(j['movie'].title+" · "+label,[
-              tile("Воспроизвести",label,"video:"+target,layout="0,0,12,3"),
+              playback_tile(j["movie"],label,target,j.get("season",0),j.get("episode",0)),
               tile("Сменить качество","","content:"+status_url(ident),layout="0,3,12,2")])
         if not head:j.setdefault('selected',set()).add(index)
         return {"url":protected_url(f"single-{ident}-{index}.m3u8")}
@@ -1483,7 +1492,7 @@ def follow(item):
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.7'
+    assert start['version']=='2.0.8'
     menu=follow({'action':start['parameter']})
     assert menu['headline']=='Кинотеатр'
     assert 'search.json?' in items_of(menu)[0]['action']
@@ -1510,8 +1519,13 @@ def check():
         print('HLS_FAIL='+page.get('hint','unknown'))
         return
     selected=follow(page['items'][min(len(page['items'])-1,1)])
-    assert selected['items'][0]['action'].startswith('video:https://')
-    target=selected['items'][0]['action'][6:]
+    item=selected['items'][0]
+    assert item['action'].startswith('video:https://')
+    assert item.get('playerLabel')=='Синтел'
+    assert item.get('properties',{}).get('trigger:back')=='player:stop'
+    assert item.get('properties',{}).get('trigger:background')=='player:stop'
+    print('MSX_PLAYER_PARAMS=OK',flush=True)
+    target=item['action'][6:]
     if target.startswith(base+'/') and target.endswith('.m3u8'):
         with urllib.request.urlopen('http://127.0.0.1:18081'+target[len(base):],timeout=5) as r:
             assert r.read(7)==b'#EXTM3U'
@@ -1631,7 +1645,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.7"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.8"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
