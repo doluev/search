@@ -48,7 +48,7 @@ if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.4"
+VERSION = "2.0.5"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
@@ -168,7 +168,7 @@ def worker(job):
             job["copies"]={aliases[url]:body for url,body in copies.items()}
         print("MSX_RESULT",job["data"][0],len(job["data"][1]),"cached_indexes="+str(len(copies)),flush=True)
     except Exception as exc:
-        job['error']=str(exc) if str(exc) in ('ambiguous','page','selection','index_auth','index_missing') else type(exc).__name__
+        job['error']=str(exc) if str(exc) in ('ambiguous','page','selection','index_auth','index_missing','source_auth') else type(exc).__name__
         print("MSX_SELECTION_ERROR",job["error"],flush=True)
     finally:
         with JOB_LOCK:job.update(done=time.monotonic(),running=False)
@@ -210,7 +210,7 @@ def progress(ident):
         return page(title,[tile("Обновить",str(elapsed)+" сек. · "+j["stage"],"content:"+status_url(ident),layout="0,0,12,3")],j["stage"])
     retry=tile("Повторить","",link(key,s,e))
     if 'error' in j:
-        return page(title,[retry],{"ambiguous":"Несколько потоков. Выбрать однозначно не удалось.","selection":"Плеер не показал список или HLS.","page":"Страница недоступна.","index_auth":"CDN отказал в доступе к вложенному HLS (401/403).","index_missing":"Мастер найден, но медиаплейлист не подтверждён."}.get(j['error'],"Ошибка плеера · "+j['error']))
+        return page(title,[retry],{"ambiguous":"Несколько потоков. Выбрать однозначно не удалось.","selection":"Плеер не показал список или HLS.","page":"Страница недоступна.","source_auth":"Ссылка найдена, но CDN отказал в доступе к HLS (401/403).","index_auth":"CDN отказал в доступе к вложенному HLS (401/403).","index_missing":"Мастер найден, но медиаплейлист не подтверждён."}.get(j['error'],"Ошибка плеера · "+j['error']))
     kind,values=j['data']
     if kind=='streams':
         if time.monotonic()-j['done']>100:return page(title,[retry],"Обновите ссылку")
@@ -349,8 +349,6 @@ if __name__ == "__main__":
     print("RUNTIME Python=" + sys.version.split()[0] + " Playwright=" +
           (version("playwright") if CLIENT_READY else "missing"), flush=True)
     ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT", "18081"))), Handler).serve_forever()
-
-
 END_FILE
 cat > "$stage/player.py" <<'END_FILE'
 """One isolated player page per selection. Never persist signed media URLs."""
@@ -451,9 +449,8 @@ class PublicRedirect(HTTPRedirectHandler):
         if not public(newurl):raise HTTPError(newurl,403,"Redirect not public",headers,fp)
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
-def public_media_index(url):
-    """Validate a declared variant with normal unauthenticated HTTPS; never copy cookies,
-    credentials, authorization headers or media bytes. Inspect only playlist metadata."""
+def public_playlist(url):
+    """Validate a playlist with ordinary HTTPS, without cookies, authorization or media bytes."""
     if not public(url):return None,"not_public"
     opener=build_opener(ProxyHandler({}),PublicRedirect())
     try:
@@ -470,12 +467,47 @@ def public_media_index(url):
                 return None,"not_index"
             raw=prefix+response.read(1048577-len(prefix))
         opts=choices(effective,raw)
-        if opts and opts[0][0]!="Авто":return (effective,opts[0][2]),"200"
-        return None,"not_media_index"
+        if opts:return (effective,opts),"200"
+        return None,"not_playlist"
     except HTTPError as exc:
         return None,str(exc.code)
     except Exception as exc:
         return None,type(exc).__name__
+
+def public_media_index(url):
+    """A variant or rendition must be a media playlist, not another master."""
+    result,status=public_playlist(url)
+    if not result:return None,status
+    effective,options=result
+    if options[0][0]=="Авто":return None,"not_media_index"
+    return (effective,options[0][2]),status
+
+
+def video_sources(frame):
+    """Read declared video sources from this document without starting playback."""
+    try:
+        if frame.is_detached():return []
+        values=frame.evaluate("""() => Array.from(document.querySelectorAll('video')).map(v => {
+            const src = v.getAttribute('src') || v.currentSrc ||
+                v.querySelector('source[src]')?.getAttribute('src');
+            if (!src) return null;
+            try { return new URL(src, document.baseURI).href; } catch (_) { return null; }
+        })""")
+    except Exception:return []
+    if not isinstance(values,list):return []
+    return list(dict.fromkeys(u for u in values if catalog.https_url(u)
+                              and urlsplit(u).path.lower().endswith('.m3u8')))
+
+
+def video_candidate(page,attempted):
+    """Prefer one main-document HLS source, then one unambiguous iframe source."""
+    main=video_sources(page.main_frame)
+    if len(main)>1:return None
+    if main and main[0] not in attempted:return main[0],"main"
+    children=list(dict.fromkeys(u for f in page.frames if f!=page.main_frame
+                                for u in video_sources(f)))
+    if len(children)==1 and children[0] not in attempted:return children[0],"iframe"
+    return None
 
 
 def blocks(frame,kind):
@@ -524,9 +556,36 @@ def scan(ctx,url,season=None,episode=None,timeout=75,stage=lambda s:None):
     if not resp or not resp.ok or catalog.film_url(page.url)!=url:raise RuntimeError('page')
     stage("Поиск плеера")
     selected=False;watch=False;last_play=0;play_attempts=0;first=None; fallback=False
+    dom_tried=set();dom_denied=False;preferred=None
     while time.monotonic()-started<timeout:
         page.wait_for_timeout(250)
-        if not watch:
+        # A movie can already expose its master in video[src] without a request event.
+        # For serials keep the episode selection path unchanged, avoiding stale sources.
+        if not serial and preferred is None and len(dom_tried)<3:
+            candidate=video_candidate(page,dom_tried)
+            if candidate:
+                target,scope=candidate
+                dom_tried.add(target)
+                stage("HLS найден в video[src]" if scope=="main" else "HLS найден во фрейме")
+                if target in found:
+                    preferred=target
+                else:
+                    result,status=public_playlist(target)
+                    print("HLS_DOM_CHECK",scope,status,flush=True)
+                    if status in ("401","403"):dom_denied=True
+                    if result:
+                        effective,opts=result
+                        preferred=effective
+                        found[effective]=opts
+                        if first is None:first=time.monotonic()
+                        if opts[0][0]!="Авто":
+                            body=opts[0][2]
+                            if copied_bytes+len(body.encode())<=4*1048576:
+                                copied_bytes+=len(body.encode())
+                                copies[effective]=body
+                                copies[target]=body
+                        stage("Мастер получен. Ожидаем вложенный плейлист" if opts[0][0]=="Авто" else "Медиа-плейлист получен")
+        if not watch and preferred is None:
             watch=click_exact(page.main_frame,('Смотреть','СМОТРЕТЬ','Смотреть онлайн','СМОТРЕТЬ ОНЛАЙН'))
             if watch:stage("Плеер открыт")
         for frame in page.frames:
@@ -576,13 +635,16 @@ def scan(ctx,url,season=None,episode=None,timeout=75,stage=lambda s:None):
             except Exception as exc:
                 print("MANIFEST_READ_ERROR="+type(exc).__name__,flush=True)
                 continue
-        if first is not None and time.monotonic()-first>=3.0:
-            masters=[opts for opts in found.values() if opts[0][0]=='Авто']
-            ready=ready_options(found,copies)
+        if first is not None and (preferred is not None or time.monotonic()-first>=3.0):
+            # A validated DOM source identifies the playing movie even if other
+            # masters (such as trailers) also appeared among network requests.
+            selected_indexes={preferred:found[preferred]} if preferred is not None else found
+            masters=[opts for opts in selected_indexes.values() if opts[0][0]=='Авто']
+            ready=ready_options(selected_indexes,copies)
             # Check only advertised indexes by ordinary unauthenticated requests. A denial is not bypassed.
             todo=list(dict.fromkeys(u for opts in masters for v in opts[1:] for u in index_refs(v)
                                     if u not in copies and u not in tried))
-            if todo and len(tried)<8 and time.monotonic()-first>=5.0 and time.monotonic()-started<timeout-5:
+            if todo and len(tried)<8 and (preferred is not None or time.monotonic()-first>=5.0) and time.monotonic()-started<timeout-5:
                 target=todo[0];tried.add(target)
                 stage("Проверяем вложенный плейлист")
                 index,status=public_media_index(target)
@@ -595,12 +657,12 @@ def scan(ctx,url,season=None,episode=None,timeout=75,stage=lambda s:None):
                         copies[target]=body
                         copies[effective]=body
                         stage("Медиа-плейлист подтверждён")
-                ready=ready_options(found,copies)
+                ready=ready_options(selected_indexes,copies)
                 todo=[u for u in todo if u not in copies and u not in tried]
             if ready and (not todo or len(tried)>=8 or time.monotonic()-first>=16.0):
                 return ('streams',ready,copies)
-        # A Master response is not a reason to stop the ordinary player from starting.
-        if play_attempts<5 and time.monotonic()-last_play>5:
+        # With no usable DOM source, keep the ordinary network-capture path.
+        if preferred is None and play_attempts<5 and time.monotonic()-last_play>5:
             last_play=time.monotonic()
             playing=False
             for f in page.frames:
@@ -634,17 +696,16 @@ def scan(ctx,url,season=None,episode=None,timeout=75,stage=lambda s:None):
                     if public(target):
                         try:f.evaluate("url=>fetch(url,{signal:AbortSignal.timeout(3500)}).then(r=>r.text()).catch(()=>null)",target)
                         except Exception:pass
-    ready=ready_options(found,copies)
+    ready=ready_options({preferred:found[preferred]} if preferred is not None else found,copies)
     if ready:return ('streams',ready,copies)
     if denied:raise RuntimeError('index_auth')
     if any(opts[0][0]=='Авто' for opts in found.values()):raise RuntimeError('index_missing')
+    if dom_denied:raise RuntimeError('source_auth')
     print("PLAYER_TIMEOUT", "armed="+str(armed), "season_selected="+str(selected), "requests="+str(len(accepted)), "found="+str(len(found)),flush=True)
     raise TimeoutError('selection')
 
 def extract(*args,stage=lambda s:None):
     with local_chrome_context() as ctx:return scan(ctx,*args,stage=stage)
-
-
 END_FILE
 cat > "$stage/catalog.py" <<'END_FILE'
 """Read-only title discovery. Playback eligibility is separate from site metadata."""
@@ -1071,7 +1132,7 @@ def follow(item):
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.4'
+    assert start['version']=='2.0.5'
     menu=follow({'action':start['parameter']})
     assert 'search.json?' in menu['items'][0]['action']
     print('MSX_MENU=OK',flush=True)
@@ -1101,7 +1162,6 @@ try:check()
 except Exception as exc:
     print('CHECK_ERROR='+type(exc).__name__,flush=True)
     sys.exit(1)
-
 END_FILE
 cat > "$stage/unit" <<'END_FILE'
 [Unit]
@@ -1212,7 +1272,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.4"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.5"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
