@@ -38,7 +38,7 @@ import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit, urljoin
+from urllib.parse import parse_qs, urlsplit, urljoin, quote
 
 import catalog
 import player
@@ -48,7 +48,7 @@ if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
@@ -132,15 +132,20 @@ def movie_page(key):
     return page(movie.title,items," · ".join(filter(None,[movie.year,"Выберите качество" if movie.streams else movie.info])))
 
 
+def playback_page(title,label,target,back):
+    plugin="video:plugin:https://msx.benzac.de/plugins/hls.html?url="+quote(target,safe="")
+    return page(title+" · "+label,[
+        tile("Воспроизвести","HLS · компьютер",plugin,layout="0,0,6,3",playerLabel=title),
+        tile("Обычный плеер","Телевизор", "video:"+target,layout="6,0,6,3",playerLabel=title),
+        tile("Выбрать другое качество","",back,layout="0,3,12,2")])
+
 def stream_page(key,index):
     movie=catalog.lookup(key)
     if not movie or not 0<=index<len(movie.streams):
         return page("Поток не найден",[tile("Новый поиск","",search_action())])
     label,_=movie.streams[index]
-    return page(movie.title+" — "+label,[
-        tile("Воспроизвести",label,"video:"+movie.streams[index][1],
-             layout="0,0,12,3",playerLabel=movie.title+" — "+label),
-        tile("Выбрать другое качество","","content:"+protected_url("movie-"+key+".json"),layout="0,3,12,2")])
+    return playback_page(movie.title,label,movie.streams[index][1],
+                         "content:"+protected_url("movie-"+key+".json"))
 
 
 def play_stream(key,index,head=False):
@@ -253,9 +258,7 @@ def output(op,ident,index,head):
             if not head:j.setdefault('selected',set()).add(index)
             target=protected_url(f"single-{ident}-{index}.m3u8")
             print("MSX_QUALITY",index,flush=True)
-            return page(j['movie'].title+" · "+label,[
-              tile("Воспроизвести",label,"video:"+target,layout="0,0,12,3"),
-              tile("Сменить качество","","content:"+status_url(ident),layout="0,3,12,2")])
+            return playback_page(j['movie'].title,label,target,"content:"+status_url(ident))
         if not head:j.setdefault('selected',set()).add(index)
         return {"url":protected_url(f"single-{ident}-{index}.m3u8")}
 
@@ -967,7 +970,7 @@ def follow(item):
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.2'
+    assert start['version']=='2.0.3'
     menu=follow({'action':start['parameter']})
     assert 'search.json?' in menu['items'][0]['action']
     print('MSX_MENU=OK',flush=True)
@@ -986,8 +989,10 @@ def check():
         print('HLS_FAIL='+page.get('hint','unknown'))
         return
     selected=follow(page['items'][min(len(page['items'])-1,1)])
-    assert selected['items'][0]['action'].startswith('video:https://')
-    target=selected['items'][0]['action'][6:]
+    action=selected['items'][0]['action']
+    assert action.startswith('video:plugin:https://msx.benzac.de/plugins/hls.html?url=')
+    target=urllib.parse.parse_qs(urllib.parse.urlsplit(action.removeprefix('video:plugin:')).query)['url'][0]
+    assert selected['items'][1]['action']=='video:'+target
     if target.startswith(base+'/') and target.endswith('.m3u8'):
         with urllib.request.urlopen('http://127.0.0.1:18081'+target[len(base):],timeout=5) as r:
             assert r.read(7)==b'#EXTM3U'
@@ -1108,7 +1113,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.2"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.3"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
