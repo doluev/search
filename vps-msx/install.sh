@@ -38,17 +38,18 @@ import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit, urljoin
+from urllib.parse import parse_qs, urlsplit, urljoin, urlencode
 
 import catalog
 import player
+import cinema
 TOKEN = os.environ.get("MSX_TOKEN", "")
 BASE = os.environ.get("MSX_BASE", "http://127.0.0.1:10000").rstrip("/")
 if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.5"
+VERSION = "2.0.6"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
@@ -60,11 +61,11 @@ def valid_hls(raw):
     return raw
 
 def tile(title, footer, action, layout="0,0,6,3", **kwargs):
-    return {"layout": layout, "title": title, "titleFooter": footer, "action": action, **kwargs}
+    return {"layout": layout, "title": title, "titleFooter": footer, "action": action, "color": cinema.CARD, "round": True, **kwargs}
 
 def page(headline, items, hint=""):
-    return {"type": "pages", "headline": headline, "hint": hint, "flag": "doruwa",
-            "template": {"type": "default", "layout": "0,0,6,3"}, "items": items}
+    return cinema.decorate({"type": "pages", "headline": headline, "hint": hint, "flag": "doruwa",
+            "template": {"type": "default", "layout": "0,0,6,3"}, "items": items}, BASE)
 
 def protected_url(endpoint):
     return BASE + "/t/" + TOKEN + "/" + endpoint
@@ -72,64 +73,128 @@ def protected_url(endpoint):
 def status_url(job_id):
     return protected_url("job-" + job_id + ".json") + "?r=" + secrets.token_hex(4)
 
-def search_action():
+def search_action(language="ru"):
+    language="en" if language=="en" else "ru"
     return ("content:request:interaction:"+protected_url("search.json")+
-            "?input={INPUT}|default|ru|Фильмы и сериалы@https://msx.benzac.de/interaction/input.html")
+            "?input={INPUT}|default|"+language+"|Поиск фильма||||Введите название@https://msx.benzac.de/interaction/input.html")
 
 
-def content():
-    items=[
-        tile("Фильмы и сериалы","По названию",search_action(),icon="search",layout="0,0,6,3"),
-        tile("Доступные HLS","Открытые фильмы и личный каталог",
-             "content:"+protected_url("library.json"),icon="movie",layout="6,0,6,3")
-    ]
-    with JOB_LOCK:
-        job=next(reversed(JOBS.values()),None)
-        if job is not None:
-            items.append(tile("Текущая сессия",job["movie"].title,
-                        "content:"+status_url(job["id"]),layout="0,3,12,2"))
-    return page("Dōruwa MSX",items)
+def screen(endpoint,**params):
+    return "content:"+protected_url(endpoint)+(('?' + urlencode(params)) if params else '')
 
 
-def result_page(headline,movies,note=""):
-    items=[]
-    for movie in movies[:100]:
-        key=catalog.register(movie)
-        info=" · ".join(filter(None,[movie.year,"HLS" if movie.playable else ("Сериал" if "/serial/" in movie.page else movie.info or "Фильм")]))
-        item={"title":movie.title,"titleFooter":info,
-              "action":"content:"+protected_url("movie-"+key+".json")}
-        if movie.poster:
-            item.update(image=movie.poster,imageFiller="cover")
-        else:
-            item["icon"]="movie"
-        items.append(item)
-    if not items:
-        items.append({"title":"Новый поиск","icon":"search","action":search_action()})
-    return {"type":"pages","headline":headline,"hint":note,
-            "template":{"type":"separate","layout":"0,0,3,4"},"items":items}
+def card_action(movie):
+    return screen("movie-"+catalog.register(movie)+".json")
 
 
-def search_page(query):
-    movies,note=catalog.search(query)
-    return result_page("Результаты поиска",movies,note or ("Выберите фильм" if movies else "Ничего не найдено."))
+def content(head=False):
+    # The original Cinema navigation and focus effects; actual Kinovod metadata.
+    movies,note=(catalog.local_library()[:10],"") if head else cinema.home_movies()
+    with JOB_LOCK:job=next(reversed(JOBS.values()),None)
+    pages=[]
+    for offset in range(0,max(1,len(movies)),5):
+        items=[cinema.control(BASE,"0,0,2,1","RU","search",search_action()),
+               cinema.control(BASE,"2,0,2,1","ENG","language",search_action("en")),
+               cinema.control(BASE,"4,0,4,1","Новинки","new-releases",screen("new.json",view="results")),
+               cinema.control(BASE,"8,0,4,1","Каталог","catalog",screen("catalog.json"))]
+        items.extend(cinema.poster_card(BASE,m,card_action(m),f"{1+2*i},1,2,4") for i,m in enumerate(movies[offset:offset+5]))
+        nav=[("Фильмы","catalog",screen("catalog.json",kind="movie",view="results")),
+             ("Сериалы","tv",screen("catalog.json",kind="tv",view="results")),
+             ("Доступные HLS","bookmark",screen("library.json"))]
+        if job:nav.append(("Текущая сессия","history","content:"+status_url(job["id"])))
+        width=12//len(nav)
+        items.extend(cinema.control(BASE,f"{i*width},5,{width},1",title,icon,dest) for i,(title,icon,dest) in enumerate(nav))
+        pages.append({"action":"settings:rounded_style:1","items":cinema.focus_style(items,BASE)})
+    return cinema.decorate({"type":"pages","headline":"Кинотеатр","hint":note,"pages":pages},BASE)
 
 
-def movie_page(key):
-    movie=catalog.lookup(key)
-    back=tile("Новый поиск","",search_action(),layout="0,6,12,2")
-    if not movie:
-        return page("Карточка устарела",[back])
-    items=[]
-    if movie.page and not movie.streams:
-        items.append(tile("Выбрать сезон" if "/serial/" in movie.page else "Получить HLS","Киновод",link(key),layout="0,0,12,3"))
-    elif movie.streams:
-        for i,(label,_) in enumerate(movie.streams):
-            items.append(tile(label,"Выбрать качество","content:"+protected_url(f"stream-{key}-{i}.json"),
-                              layout=f"{4*(i%3)},{2*(i//3)},4,2"))
+def result_page(headline,movies,note="",options=None):
+    movies=list(movies)[:100]
+    pages=cinema.poster_pages(BASE,movies,card_action)
+    if not pages:
+        data=page(headline,[tile("Новый поиск","",search_action(),icon="search",layout="0,0,6,2")],note or "Ничего не найдено.")
     else:
-        return page(movie.title,[back]," · ".join(filter(None,[movie.year,movie.info,"Для просмотра добавьте разрешённый HLS в личный каталог."])))
-    items.append(back)
-    return page(movie.title,items," · ".join(filter(None,[movie.year,"Выберите качество" if movie.streams else movie.info])))
+        data=cinema.decorate({"type":"pages","headline":headline,"hint":note,"pages":pages},BASE)
+    if options:data["options"]={"type":"list","caption":"Фильтры / Menu","template":{"type":"button","layout":"0,0,6,1"},"items":options}
+    return data
+
+
+def search_page(query,sort="relevance"):
+    query=catalog.clean(query,80)
+    movies,note=catalog.search(query)
+    if sort=="year":movies=sorted(movies,key=lambda m:(cinema.year_of(m),cinema.rating_of(m)),reverse=True)
+    elif sort=="rating":movies=sorted(movies,key=lambda m:cinema.rating_of(m),reverse=True)
+    else:sort="relevance"
+    options=[{"title":label,"action":screen("search.json",input=query,sort=value)}
+             for value,label in (("relevance","По релевантности"),("year","По году"),("rating","По рейтингу")) if value!=sort]
+    options.append({"title":"Новый поиск","action":search_action()})
+    return result_page(query or "Поиск",movies,note or ("" if movies else "Ничего не найдено."),options)
+
+
+def catalog_view(params,new=False,head=False):
+    state=cinema.parse_state(params)
+    if new and 'view' not in params:state['view']='results'
+    def dest(**updates):return screen("catalog.json",**dict(state,**updates))
+    def option(title,**updates):return {"title":title,"action":dest(**dict({'page':1},**updates))}
+    view=state['view']
+    kind=state['kind'];year=state['year'];country=state['country'];rating=state['rating'];sort=state['sort']
+    if view=='filters':
+        entries=[("Фильмы"+(" ✓" if kind=="movie" else ""),"catalog",dest(kind="movie",page=1)),
+                 ("Сериалы"+(" ✓" if kind=="tv" else ""),"tv",dest(kind="tv",page=1)),
+                 ("Год: "+(year or "любой"),"catalog",dest(view="year")),
+                 ("Страна: "+cinema.COUNTRIES[country],"language",dest(view="country")),
+                 ("Рейтинг: "+(rating+"+" if rating else "любой"),"star",dest(view="rating")),
+                 ("Сортировка: "+cinema.SORTS[sort],"new-releases",dest(view="sort")),
+                 ("Сбросить фильтры","settings",screen("catalog.json",kind=kind)),
+                 ("Показать","play-circle",dest(view="results",page=1))]
+        items=[cinema.control(BASE,f"{6*(i%2)},{i//2},6,1",title,icon,action,cinema.PRIMARY if i==7 else cinema.PANEL) for i,(title,icon,action) in enumerate(entries)]
+        return cinema.decorate({"type":"pages","headline":"Каталог • фильтры","items":cinema.focus_style(items,BASE)},BASE)
+    if view!='results':
+        if view=='year': choices=[("","Любой")]+[(str(y),str(y)) for y in range(time.gmtime().tm_year+1,1899,-1)]
+        elif view=='country':choices=list(cinema.COUNTRIES.items())
+        elif view=='rating':choices=[("","Любой")]+[(v,v+"+") for v in ("6","7","8","9")]
+        else:choices=list(cinema.SORTS.items())
+        items=[option(label+(" ✓" if state[view]==value else ""),view="filters",**{view:value}) for value,label in choices]
+        headline={"year":"Год","country":"Страна","rating":"Рейтинг","sort":"Сортировка"}[view]
+        return cinema.decorate({"type":"pages","headline":headline,"template":{"type":"button","layout":"0,0,3,1"},"items":items},BASE)
+    try:movies,total,local_filter=([],1,False) if head else cinema.browse(state)
+    except Exception as exc:
+        print("CINEMA_CATALOG_ERROR",type(exc).__name__,flush=True)
+        return page("Каталог временно недоступен",[tile("Повторить","",dest(view="results")),tile("Фильтры","",dest(view="filters"),layout="6,0,6,3")])
+    title=("Новинки" if new else "Каталог")+" · "+("Сериалы" if kind=="tv" else "Фильмы")
+    nav=[{"title":"Фильтры","action":dest(view="filters")},
+         {"title":"Фильмы" if kind=="tv" else "Сериалы","action":dest(kind="movie" if kind=="tv" else "tv",page=1)},
+         {"title":"Главное меню","action":screen("content.json")}]
+    if state['page']>1:nav.append({"title":"Предыдущая страница каталога","action":dest(page=state['page']-1)})
+    if state['page']<min(total,5000):nav.append({"title":"Следующая страница каталога","action":dest(page=state['page']+1)})
+    note="Год при выборе страны и минимальный рейтинг фильтруют текущую страницу." if local_filter else ""
+    if not movies:
+        items=[tile("Изменить фильтры","",dest(view="filters")),tile("Новый поиск","",search_action(),layout="6,0,6,3")]
+        if state['page']<min(total,5000):items.append(tile("Следующая страница","",dest(page=state['page']+1),layout="0,3,12,2"))
+        return page(title,items,(note+" Нет результатов.").strip())
+    return result_page(title,movies,note,nav)
+
+
+def movie_page(key,head=False):
+    movie=catalog.lookup(key)
+    back=tile("Новый поиск","",search_action(),layout="0,4,12,2")
+    if not movie:return page("Карточка устарела",[back])
+    if movie.page and not movie.streams:
+        serial="/serial/" in movie.page
+        detail=({'poster':movie.poster,'description':'','genre':'','year':movie.year,'info':movie.info} if head else cinema.details(movie))
+        action=link(key)
+        poster={"type":"default","layout":"0,0,4,6","imageFiller":"fit","imageOverlay":0,"color":"#101c2c","round":True,"action":action}
+        if detail['poster']:poster['image']=detail['poster']
+        else:poster['icon']='movie'
+        meta={"type":"space","layout":"4,0,8,1","color":"#132438","headline":" · ".join(filter(None,[detail['year'],detail['genre']])),"title":"{col:"+cinema.ACCENT+"}"+detail['info']+"{col}"}
+        summary={"type":"space","layout":"4,1,8,3","color":"#132438","text":"{txt:msx-white:"+detail['description']+"}"} if detail['description'] else {"type":"space","layout":"4,1,8,3","color":"#132438"}
+        play={"type":"default","layout":"4,5,8,1","headline":"Сезоны и серии" if serial else "Смотреть","image":cinema.icon_url(BASE,"play-circle"),"imageWidth":1,"imageFiller":"fit","centration":"text","alignment":"text-center","color":cinema.PRIMARY,"wrapperColor":cinema.PRIMARY,"focus":True,"action":action}
+        items=[poster,meta,summary,cinema.control(BASE,"4,4,4,1","Поиск","search",search_action()),cinema.control(BASE,"8,4,4,1","Каталог","catalog",screen("catalog.json")),play]
+        return cinema.decorate({"type":"pages","headline":movie.title,"items":cinema.focus_style(items,BASE)},BASE)
+    if movie.streams:
+        items=[tile(label,"Выбрать качество",screen(f"stream-{key}-{i}.json"),layout=f"{4*(i%3)},{i//3},4,1") for i,(label,_) in enumerate(movie.streams)]
+        return page(movie.title,items+[back],"Выберите качество")
+    return page(movie.title,[back])
 
 
 def stream_page(key,index):
@@ -221,7 +286,7 @@ def progress(ident):
         items=[{"title":("Сезон " if seasons else "Серия ")+str(n),
                 "action":link(key,n,0) if seasons else link(key,s,n)} for n in values]
         hint="Выберите сезон" if seasons else "Выберите серию"
-    return {"type":"pages","headline":title,"hint":hint,"template":{"type":"default","layout":"0,0,4,2"},"items":items}
+    return cinema.decorate({"type":"pages","headline":title,"hint":hint,"template":{"type":"default","layout":"0,0,4,2"},"items":items},BASE)
 
 def localize(playlist,job):
     aliases=job.get("aliases",{})
@@ -281,15 +346,21 @@ class Handler(BaseHTTPRequestHandler):
     def handle_get(self, head=False):
         url = urlsplit(self.path)
         path = url.path
+        if path == "/ui/backdrop.svg":
+            return self.reply(cinema.BACKDROP,head=head,mime="image/svg+xml")
+        icon=re.fullmatch(r"/ui/icon/([a-z-]+)\.svg",path)
+        if icon:
+            value=cinema.icon_svg(icon[1])
+            return self.reply(value,head=head,mime="image/svg+xml") if value else self.reply({"error":"Not found"},404,head)
         if path == "/healthz":
             return self.reply({"status":"ok", "mode":"catalog-hls", "version":VERSION,
                 "active":True, "browser_key_configured":KEY_READY, "playwright_installed":CLIENT_READY,
                 "github_bridge":False, "search":True}, head=head)
         if path in ("/", "/msx/start.json", "/msx/entry.json", "/msx/unlock"):
             if path in ("/", "/msx/start.json"):
-                return self.reply({"name":"Dōruwa MSX • VPS NL", "version":VERSION,
+                return self.reply({"name":"Dōruwa • Кинотеатр", "version":VERSION,
                     "parameter":"content:" + protected_url("content.json")}, head=head)
-            return self.reply(content(), head=head)
+            return self.reply(content(head), head=head)
         parts = path.split("/")
         if len(parts) != 4 or parts[1] != "t" or not parts[2].isascii() or not hmac.compare_digest(parts[2], TOKEN):
             return self.reply({"error":"Not found"}, 404, head)
@@ -303,17 +374,20 @@ class Handler(BaseHTTPRequestHandler):
                         "links":[{"quality":v[0],"url":protected_url(f"single-{j['id']}-{i}.m3u8")} for i,v in enumerate(j["data"][1])]},head=head)
                 return self.reply({"error":"Нет свежих ссылок"},head=head)
         if action == "start.json":
-            return self.reply({"name":"Dōruwa MSX • VPS NL", "version":VERSION,
+            return self.reply({"name":"Dōruwa • Кинотеатр", "version":VERSION,
                                "parameter":"content:" + protected_url("content.json")}, head=head)
         if action == "content.json":
-            return self.reply(content(), head=head)
+            return self.reply(content(head), head=head)
         if action == "search.json":
-            return self.reply(result_page("Поиск",[]) if head else search_page(parse_qs(url.query).get("input",[""])[0]),head=head)
+            params=parse_qs(url.query)
+            return self.reply(result_page("Поиск",[]) if head else search_page(params.get("input",[""])[0],params.get("sort",["relevance"])[0]),head=head)
+        if action in ("catalog.json","new.json"):
+            return self.reply(catalog_view(parse_qs(url.query,keep_blank_values=True),new=action=="new.json",head=head),head=head)
         if action == "library.json":
             return self.reply(result_page("Доступные HLS",catalog.local_library()),head=head)
         match = re.fullmatch(r"movie-([A-Za-z0-9_-]{22})\.json",action)
         if match:
-            return self.reply(movie_page(match[1]),head=head)
+            return self.reply(movie_page(match[1],head),head=head)
         match = re.fullmatch(r"stream-([A-Za-z0-9_-]{22})-([0-7])\.json",action)
         if match:
             return self.reply(stream_page(match[1],int(match[2])),head=head)
@@ -349,6 +423,259 @@ if __name__ == "__main__":
     print("RUNTIME Python=" + sys.version.split()[0] + " Playwright=" +
           (version("playwright") if CLIENT_READY else "missing"), flush=True)
     ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("PORT", "18081"))), Handler).serve_forever()
+END_FILE
+cat > "$stage/cinema.py" <<'END_FILE'
+"""Cinema theme restored from doluev/search vps-v2 (9ba9ee6).
+Only metadata and MSX presentation: no player requests or media relay.
+"""
+from datetime import date
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit, parse_qs, urlencode
+from urllib.request import build_opener, Request
+import json
+import re
+import threading
+import time
+
+import catalog
+
+ACCENT = '#42E4D2'
+ACTIVE = '#183F47'
+PANEL = '#24354a'
+CARD = '#202d3f'
+PRIMARY = '#146c69'
+# Original Doruwa line art from the user's vps-v2 branch.
+UI_ICONS = {
+    'catalog': '<rect x="8" y="8" width="20" height="20" rx="3"/><rect x="36" y="8" width="20" height="20" rx="3"/><rect x="8" y="36" width="20" height="20" rx="3"/><rect x="36" y="36" width="20" height="20" rx="3"/>',
+    'search': '<circle cx="27" cy="27" r="13"/><path d="M37 37l13 13"/>',
+    'new-releases': '<path d="M32 7l5.6 16.4L54 29l-16.4 5.6L32 51l-5.6-16.4L10 29l16.4-5.6z"/><path d="M51 7v12m-6-6h12"/>',
+    'play-circle': '<circle cx="32" cy="32" r="23"/><path d="M26 20l18 12-18 12z"/>',
+    'bookmark': '<path d="M17 10h30v44L32 43 17 54z"/>',
+    'star': '<path d="M32 7l8 17 19 3-14 13 3 19-16-9-16 9 3-19L5 27l19-3z"/>',
+    'history': '<path d="M9 29a23 23 0 1 1 7 19M9 12v17h17M32 19v14l10 6"/>',
+    'settings': '<circle cx="32" cy="32" r="8"/><path d="M27 8h10l2 8 7 4 8-2 5 9-6 6v7l6 6-5 9-8-2-7 4-2 7H27l-2-7-7-4-8 2-5-9 6-6v-7l-6-6 5-9 8 2 7-4z" transform="translate(4 -1) scale(.88)"/>',
+    'tv': '<rect x="7" y="12" width="50" height="35" rx="5"/><path d="M24 55h16M32 47v8"/>',
+    'build': '<path d="M37 8a13 13 0 0 0-14 17L9 39a8 8 0 0 0 11 11l14-14A13 13 0 0 0 51 22l-9 9-9-9z"/>',
+    'language': '<circle cx="32" cy="32" r="23"/><ellipse cx="32" cy="32" rx="11" ry="23"/><path d="M9 32h46M14 20h36M14 44h36"/>',
+}
+BACKDROP = '<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080"><defs><linearGradient id="base" x2="1" y2="1"><stop stop-color="#08111f"/><stop offset="1" stop-color="#101c2c"/></linearGradient><radialGradient id="glow"><stop stop-color="#184d55" stop-opacity=".85"/><stop offset="1" stop-color="#184d55" stop-opacity="0"/></radialGradient></defs><rect width="1920" height="1080" fill="url(#base)"/><ellipse cx="1450" cy="210" rx="840" ry="600" fill="url(#glow)"/></svg>'
+
+def icon_svg(name):
+    active = name.endswith('-active')
+    drawing = UI_ICONS.get(name.removesuffix('-active'))
+    if drawing is None: return None
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke="'+(ACCENT if active else '#E2F3F4')+'" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round">'+drawing+'</svg>'
+
+def icon_url(base, name, active=False):
+    return base+'/ui/icon/'+name+('-active' if active else '')+'.svg'
+
+def backdrop(base): return base+'/ui/backdrop.svg'
+
+def decorate(data,base):
+    data.setdefault('background',backdrop(base))
+    data.setdefault('transparent',False)
+    if 'template' in data:
+        data['template'].setdefault('color',CARD)
+        data['template'].setdefault('round',True)
+    return data
+
+def control(base,layout,title,icon,action,color=PANEL):
+    return {'type':'control','layout':layout,'label':title,'color':color,
+            'image':icon_url(base,icon),'imageFiller':'fit','round':2,'action':action}
+
+def focus_style(items,base):
+    """Use the original selection actions to reset and highlight named controls."""
+    controls=[]
+    prefix=base+'/ui/icon/'
+    for i,item in enumerate(items):
+        if item.get('action'): item['id']='ui-'+str(i)
+        if item.get('type')=='control' or (item.get('type')=='default' and item.get('headline') and item.get('image','').startswith(prefix)):
+            if item.get('image','').startswith(prefix) and item.get('action'): controls.append(item)
+    for selected in items:
+        if not selected.get('id'):continue
+        updates=[]
+        for item in controls:
+            active=item is selected
+            icon=item['image'].rsplit('/',1)[1].removesuffix('.svg')
+            field='label' if item['type']=='control' else 'headline'
+            label=item[field]
+            updates.append({'action':'update:content:'+item['id'],'data':{
+                field:'{col:'+ACCENT+'}'+label+'{col}' if active else label,
+                'image':icon_url(base,icon,active),'color':ACTIVE if active else item['color']}})
+        if updates: selected.setdefault('selection',{}).update({'action':'data','data':{'actions':updates}})
+    return items
+
+def year_of(movie):
+    match=re.search(r'(?:19|20)\d{2}',movie.year or '')
+    return match.group() if match else ''
+
+def rating_of(movie):
+    for value in (movie.info or '').split(' · ')[::-1]:
+        if re.fullmatch(r'\d{1,2}(?:[.,]\d+)?',value.strip()):
+            score=float(value.replace(',','.'))
+            if 0<=score<=10:return score
+    return 0.0
+
+def footer(movie):
+    parts=[movie.year,movie.info]
+    if movie.playable and not movie.info: parts.append('HLS')
+    if '/serial/' in movie.page: parts.append('Сериал')
+    return ' · '.join(x for x in parts if x)
+
+def poster_card(base,movie,dest,layout):
+    item={'type':'separate','layout':layout,'title':movie.title,'titleFooter':footer(movie),
+          'color':CARD,'imageFiller':'fit','imageOverlay':0,'imagePreload':False,'round':True,
+          'selection':{'headline':movie.title,'background':backdrop(base)},'action':dest}
+    if movie.poster:item['image']=movie.poster
+    else:item['icon']='movie' if '/serial/' not in movie.page else 'tv'
+    return item
+
+def poster_pages(base,movies,dest):
+    """Exactly ten portrait cards per full results page; 12x6 MSX grid."""
+    return [{'items':[poster_card(base,m,dest(m),f'{1+2*(i%5)},{3*(i//5)},2,3') for i,m in enumerate(movies[n:n+10])]}
+            for n in range(0,len(movies),10)]
+
+# Catalog HTML and JSON-LD metadata, not media requests. Cache and limit work on this small VPS.
+_cache={}
+_lock=threading.RLock()
+_slots=threading.BoundedSemaphore(2)
+
+def html(url):
+    if not catalog.site_url(url): raise ValueError('not catalog URL')
+    req=Request(url,headers={'User-Agent':'Mozilla/5.0','Accept':'text/html'})
+    with build_opener(catalog.SameSiteRedirect()).open(req,timeout=5) as r:
+        if not catalog.site_url(r.geturl()) or 'html' not in r.headers.get('Content-Type','').lower():
+            raise ValueError('unexpected catalog response')
+        data=r.read(catalog.MAX_HTML+1)
+        if len(data)>catalog.MAX_HTML:raise ValueError('catalog response too large')
+        return data.decode(r.headers.get_content_charset() or 'utf-8',errors='replace')
+
+def cached(key,load,ttl=180):
+    now=time.monotonic()
+    with _lock:old=_cache.get(key)
+    if old and now-old[0]<ttl:return old[1]
+    if not _slots.acquire(blocking=False):
+        if old:return old[1]
+        raise RuntimeError('metadata busy')
+    try:
+        try:result=load()
+        except Exception:
+            if old and now-old[0]<3600:return old[1]
+            raise
+        with _lock:
+            while len(_cache)>=96:_cache.pop(next(iter(_cache)))
+            _cache[key]=(time.monotonic(),result)
+        return result
+    finally:_slots.release()
+
+class PageLinks(HTMLParser):
+    def __init__(self):super().__init__();self.pages=set()
+    def handle_starttag(self,tag,attrs):
+        if tag!='a':return
+        href=dict(attrs).get('href','')
+        try:
+            u=urljoin(catalog.SITE+'/',href);p=urlsplit(u)
+            if not catalog.site_url(u):return
+            if not re.fullmatch(r'/(films|serials)(?:/[a-z0-9-]+)?',p.path):return
+            self.pages.update(int(n) for n in parse_qs(p.query).get('page',[]) if n.isdecimal() and len(n)<=5)
+        except (ValueError,TypeError):pass
+
+def card_list(url):
+    def load():
+        body=html(url);p=catalog.Cards();p.feed(body);p.close()
+        links=PageLinks();links.feed(body);links.close()
+        return p.items,max(links.pages,default=1)
+    return cached(('cards',url),load)
+
+def home_movies():
+    try:
+        movies,_=card_list(catalog.SITE+'/')
+        if movies:return movies[:10],''
+    except Exception as exc:print('CINEMA_HOME_METADATA',type(exc).__name__,flush=True)
+    return catalog.local_library()[:10],'Каталог временно недоступен.'
+
+COUNTRIES={'':'Любая','rus':'Россия','usa':'США','gbr':'Великобритания','fra':'Франция',
+           'deu':'Германия','nld':'Нидерланды','jpn':'Япония','kor':'Южная Корея',
+           'ind':'Индия','chn':'Китай'}
+SORTS={'new':'Новинки','year':'По году','rating':'По рейтингу','popular':'Популярные'}
+SITE_SORT={'new':'','year':'year','rating':'rating','popular':'viewed_week'}
+
+def parse_state(params):
+    def one(name,default=''):
+        value=params.get(name,default)
+        if isinstance(value,list):value=value[0] if value else default
+        return value if isinstance(value,str) else default
+    kind=one('kind','movie');kind=kind if kind in ('movie','tv') else 'movie'
+    year=one('year');year=year if re.fullmatch(r'(?:19|20)\d{2}',year) and 1900<=int(year)<=date.today().year+1 else ''
+    country=one('country');country=country if country in COUNTRIES else ''
+    rating=one('rating');rating=rating if rating in ('','6','7','8','9') else ''
+    sort=one('sort','new');sort=sort if sort in SORTS else 'new'
+    pg=one('page','1');pg=int(pg) if pg.isdecimal() and len(pg)<=4 else 1
+    view=one('view','filters');view=view if view in ('filters','results','year','country','rating','sort') else 'filters'
+    return dict(kind=kind,year=year,country=country,rating=rating,sort=sort,page=max(1,min(5000,pg)),view=view)
+
+def browse(state):
+    # The source exposes /films/2010 and /films/usa, but not a combined path.
+    # With both year and country, apply year locally and label it as such.
+    path='/serials' if state['kind']=='tv' else '/films'
+    if state['country']:path+='/'+state['country']
+    elif state['year']:path+='/'+state['year']
+    params={'page':state['page']}
+    if SITE_SORT[state['sort']]:params['sort']=SITE_SORT[state['sort']]
+    movies,total=card_list(catalog.SITE+path+'?'+urlencode(params))
+    movies=[m for m in movies if ('/serial/' in m.page)==(state['kind']=='tv')]
+    local_filter=bool(state['rating'] or state['country'] and state['year'])
+    if state['country'] and state['year']:movies=[m for m in movies if year_of(m)==state['year']]
+    if state['rating']:movies=[m for m in movies if rating_of(m)>=int(state['rating'])]
+    return movies,max(1,total),local_filter
+
+class DetailsParser(HTMLParser):
+    def __init__(self):super().__init__();self.in_ld=False;self.buf=[];self.records=[];self.meta={}
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=='meta' and a.get('content'):
+            key=a.get('property') or a.get('name')
+            if key in ('og:image','og:description','description'):self.meta[key]=a['content']
+        if tag=='script' and a.get('type')=='application/ld+json':self.in_ld=True;self.buf=[]
+    def handle_data(self,data):
+        if self.in_ld and sum(map(len,self.buf))<131072:self.buf.append(data)
+    def handle_endtag(self,tag):
+        if tag=='script' and self.in_ld:
+            self.in_ld=False
+            try:self.records.append(json.loads(''.join(self.buf)))
+            except (ValueError,TypeError):pass
+
+def metadata_records(value):
+    if isinstance(value,list):
+        for x in value[:100]:yield from metadata_records(x)
+    elif isinstance(value,dict):
+        kind=value.get('@type',[])
+        kinds=kind if isinstance(kind,list) else [kind]
+        if any(x in ('Movie','TVSeries','TVSeason','TVEpisode') for x in kinds):yield value
+        if '@graph' in value:yield from metadata_records(value['@graph'])
+
+def plain(value,n):
+    if not isinstance(value,str):return ''
+    return catalog.clean(re.sub(r'<[^>]*>',' ',value),n)
+
+def details(movie):
+    default={'poster':movie.poster,'description':'','genre':'','year':movie.year,'info':movie.info}
+    if not movie.page or catalog.film_url(movie.page)!=movie.page:return default
+    def load():
+        p=DetailsParser();p.feed(html(movie.page));p.close()
+        rec=next((x for row in p.records for x in metadata_records(row) if catalog.norm(str(x.get('name','')))==catalog.norm(movie.title)),{})
+        genre=rec.get('genre',[]);genre=genre if isinstance(genre,list) else [genre]
+        image=rec.get('image') or p.meta.get('og:image','')
+        if isinstance(image,list):image=next((x for x in image if isinstance(x,str)),'')
+        if isinstance(image,dict):image=image.get('url','')
+        image=catalog.https_url(urljoin(catalog.SITE+'/',image)) if isinstance(image,str) and image else None
+        return {'poster':image or movie.poster,
+                'description':plain(rec.get('description') or p.meta.get('og:description') or p.meta.get('description'),630),
+                'genre':catalog.clean(' · '.join(x for x in genre if isinstance(x,str)),100),
+                'year':plain(rec.get('datePublished'),12) or movie.year,'info':movie.info}
+    try:return cached(('detail',movie.page),load,ttl=900)
+    except Exception as exc:
+        print('CINEMA_DETAIL_METADATA',type(exc).__name__,flush=True);return default
 END_FILE
 cat > "$stage/player.py" <<'END_FILE'
 """One isolated player page per selection. Never persist signed media URLs."""
@@ -1126,22 +1453,26 @@ base=conf["MSX_BASE"]
 def get(u):
     if not u.startswith(base+'/'):raise ValueError('unexpected address')
     with urllib.request.urlopen('http://127.0.0.1:18081'+u[len(base):],timeout=18) as res:return json.load(res)
+def items_of(data):
+    return data['items'] if 'items' in data else [item for p in data.get('pages',[]) for item in p.get('items',[])]
 def follow(item):
     action=item['action']
     if not action.startswith('content:'):raise ValueError('no content action')
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.5'
+    assert start['version']=='2.0.6'
     menu=follow({'action':start['parameter']})
-    assert 'search.json?' in menu['items'][0]['action']
+    assert menu['headline']=='Кинотеатр'
+    assert 'search.json?' in items_of(menu)[0]['action']
+    assert menu.get('background','').endswith('/ui/backdrop.svg')
     print('MSX_MENU=OK',flush=True)
     if 'live' not in sys.argv:return
-    q=menu['items'][0]['action'].split('interaction:',1)[1].split('|')[0].replace('{INPUT}',urllib.parse.quote('Синтел'))
+    q=items_of(menu)[0]['action'].split('interaction:',1)[1].split('|')[0].replace('{INPUT}',urllib.parse.quote('Синтел'))
     results=get(q)
-    print("SEARCH_CARDS="+str(len(results['items'])),flush=True)
-    card=next(x for x in results['items'] if x['title']=='Синтел')
-    page=follow(follow(card)['items'][0])
+    print("SEARCH_CARDS="+str(len(items_of(results))),flush=True)
+    card=next(x for x in items_of(results) if x['title']=='Синтел')
+    page=follow(items_of(follow(card))[0])
     for _ in range(14):
         first=page['items'][0]
         if first['title']!='Обновить':break
@@ -1272,7 +1603,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.5"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.6"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
