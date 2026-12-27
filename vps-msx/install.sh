@@ -26,6 +26,7 @@ chmod 755 "$stage"
 cat > "$stage/msx_app.py" <<'END_FILE'
 """MSX search and HLS service; no interactive login."""
 import hmac
+import hashlib
 import math
 import importlib.util
 from importlib.metadata import version
@@ -47,7 +48,7 @@ if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
@@ -158,8 +159,14 @@ def worker(job):
         job['stage']=name
         print("MSX_STAGE",name,flush=True)
     try:
-        job["data"]=player.extract(job['movie'].page,job['season'] or None,job['episode'] or None,stage=stage)
-        print("MSX_RESULT",job["data"][0],len(job["data"][1]),flush=True)
+        result=player.extract(job['movie'].page,job['season'] or None,job['episode'] or None,stage=stage)
+        copies=result[2] if len(result)>2 else {}
+        aliases={url:hashlib.sha256(url.encode()).hexdigest()[:24] for url in copies}
+        with JOB_LOCK:
+            job["data"]=result[:2]
+            job["aliases"]=aliases
+            job["copies"]={aliases[url]:body for url,body in copies.items()}
+        print("MSX_RESULT",job["data"][0],len(job["data"][1]),"cached_indexes="+str(len(copies)),flush=True)
     except Exception as exc:
         job['error']=str(exc) if str(exc) in ('ambiguous','page','selection') else type(exc).__name__
         print("MSX_SELECTION_ERROR",job["error"],flush=True)
@@ -177,7 +184,7 @@ def pick(key,season,episode,head=False):
             if j["running"]:
                 if (key,season,episode)==(j["key"],j["season"],j["episode"]):return progress(j["id"])
                 return page("Уже загружается другой фильм",[tile("Повторить","",link(key,season,episode))])
-        while len(JOBS)>=24:del JOBS[next(iter(JOBS))]
+        while len(JOBS)>=12:del JOBS[next(iter(JOBS))]
         ident=secrets.token_urlsafe(16)
         j=dict(movie=m,key=key,season=season,episode=episode,id=ident,running=True,event=threading.Event(),stage="Запуск Chromium",started=time.monotonic())
         JOBS[ident]=j
@@ -216,25 +223,41 @@ def progress(ident):
         hint="Выберите сезон" if seasons else "Выберите серию"
     return {"type":"pages","headline":title,"hint":hint,"template":{"type":"default","layout":"0,0,4,2"},"items":items}
 
+def localize(playlist,job):
+    aliases=job.get("aliases",{})
+    def convert(uri):
+        alias=aliases.get(uri)
+        return protected_url(f"media-{job['id']}-{alias}.m3u8") if alias else uri
+    return player.rewrite_uris(playlist,convert)
+
+def media_output(ident,alias,head):
+    with JOB_LOCK:
+        job=JOBS.get(ident)
+        if not job or not job.get("selected"):return None
+        playlist=job.get("copies",{}).get(alias)
+        if playlist and not head:print("MSX_MEDIA_PLAYLIST",flush=True)
+        return playlist
+
 def output(op,ident,index,head):
     with JOB_LOCK:
         j=JOBS.get(ident)
         if not j or j['running'] or j.get('data',(None,))[0]!='streams' or index>=len(j['data'][1]):return None
         label,url,playlist=j['data'][1][index]
         if op=='single':
-            print("MSX_MASTER_REQUEST",index,flush=True)
-            return playlist if index in j.get('selected',set()) else None
+            if index not in j.get('selected',set()) or not playlist:return None
+            if not head:print("MSX_PLAYLIST_REQUEST",index,flush=True)
+            return localize(playlist,j)
         if time.monotonic()-j['done']>100:
             return progress(ident) if op=='select' else {"error":"Обновите ссылку"}
         if op=='select':
             if not head:j.setdefault('selected',set()).add(index)
-            target=protected_url(f"single-{ident}-{index}.m3u8") if playlist else url
+            target=protected_url(f"single-{ident}-{index}.m3u8")
             print("MSX_QUALITY",index,flush=True)
             return page(j['movie'].title+" · "+label,[
               tile("Воспроизвести",label,"video:"+target,layout="0,0,12,3"),
               tile("Сменить качество","","content:"+status_url(ident),layout="0,3,12,2")])
         if not head:j.setdefault('selected',set()).add(index)
-        return {"url":protected_url(f"single-{ident}-{index}.m3u8") if playlist else url}
+        return {"url":protected_url(f"single-{ident}-{index}.m3u8")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -275,8 +298,9 @@ class Handler(BaseHTTPRequestHandler):
             with JOB_LOCK:
                 j=next(reversed(JOBS.values()),None)
                 if j and not j["running"] and j.get("data",(None,))[0]=="streams" and time.monotonic()-j["done"]<100:
+                    if not head:j.setdefault("selected",set()).update(range(len(j["data"][1])))
                     return self.reply({"title":j["movie"].title,"season":j["season"],"episode":j["episode"],
-                        "links":[{"quality":v[0],"url":v[1]} for v in j["data"][1]]},head=head)
+                        "links":[{"quality":v[0],"url":protected_url(f"single-{j['id']}-{i}.m3u8")} for i,v in enumerate(j["data"][1])]},head=head)
                 return self.reply({"error":"Нет свежих ссылок"},head=head)
         if action == "start.json":
             return self.reply({"name":"Dōruwa MSX • VPS NL", "version":VERSION,
@@ -300,6 +324,11 @@ class Handler(BaseHTTPRequestHandler):
         if match:return self.reply(pick(match[1],int(match[2]),int(match[3]),head),head=head)
         match=re.fullmatch(r"job-([\w-]{22})\.json",action)
         if match:return self.reply({} if head else wait_status(match[1]),head=head)
+        match=re.fullmatch(r"media-([\w-]{22})-([a-f0-9]{24})\.m3u8",action)
+        if match:
+            value=media_output(match[1],match[2],head)
+            if value is None:return self.reply({"error":"Index unavailable"},410,head)
+            return self.reply(value,head=head,mime="application/vnd.apple.mpegurl")
         match=re.fullmatch(r"(select|resolve|single)-([\w-]{22})-(\d{1,2})\.(json|m3u8)",action)
         if match and (match[1]=="single")== (match[4]=="m3u8"):
             value=output(match[1],match[2],int(match[3]),head)
@@ -338,24 +367,50 @@ def public(url):
         return all(ipaddress.ip_address(x[4][0]).is_global for x in socket.getaddrinfo(host,443,type=socket.SOCK_STREAM))
     except OSError: return False
 
+def rewrite_uris(text, convert):
+    """Rewrite URI lines and quoted URI attributes without touching signed queries."""
+    lines=[]
+    for line in text.splitlines():
+        line=line.strip()
+        if not line:continue
+        if not line.startswith('#'):
+            line=convert(line)
+        elif line.startswith('#EXT'):
+            line=re.sub(r'([,:]URI=")([^"\r\n]+)(")',
+                        lambda m:m[1]+convert(m[2])+m[3],line)
+        lines.append(line)
+    return "\n".join(lines)+"\n"
+
+def normalize(url,text):
+    def absolute(ref):
+        u=urljoin(url,ref)
+        if not catalog.https_url(u):raise ValueError("invalid HLS URI")
+        return u
+    return rewrite_uris(text,absolute)
+
 def choices(url,raw):
-    if len(raw)>1048576 or not catalog.https_url(url): return []
-    data=raw.decode('utf-8-sig','replace').strip()
+    if len(raw)>1048576 or not catalog.https_url(url):return []
+    data=raw.decode('utf-8-sig','strict').strip()
     if not data.startswith('#EXTM3U') or re.search(r'^#EXT-X-(?:SESSION-)?KEY:',data,re.M):return []
-    master=parse_manifest(url,raw)
-    if master and master.kind=='master':
-        result=[("Авто",url,None)]
-        for uri,entry in master.entries:
-            if not catalog.https_url(uri):continue
-            q=quality_master(master,entry,SimpleNamespace(url=uri,seconds=0))
-            if q:
-                label=(str(q['height'])+'p · ' if q['height'] else '')+f"{q['bandwidth']/1e6:.1f} Мбит/с"
-                result.append((label,uri,q['playlist']))
-        return result[:16]
-    if '#EXT-X-ENDLIST' in data and '#EXTINF:' in data and '#EXT-X-TARGETDURATION:' in data:
-        if sum(float(x) for x in re.findall(r'^#EXTINF:([0-9.]+)',data,re.M))>=90:
-            return [('Исходное качество',url,None)]
+    manifest=parse_manifest(url,raw)
+    if not manifest:return []
+    try:
+        playlist=normalize(url,data)
+        if len(playlist.encode())>2*1048576:return []
+        if manifest.kind=='master':
+            result=[("Авто",url,playlist)]
+            for uri,entry in manifest.entries:
+                if not catalog.https_url(uri):continue
+                q=quality_master(manifest,entry,SimpleNamespace(url=uri,seconds=0))
+                if q:
+                    label=(str(q['height'])+'p · ' if q['height'] else '')+f"{q['bandwidth']/1e6:.1f} Мбит/с"
+                    result.append((label,uri,normalize(url,q['playlist'])))
+            return result[:16]
+        if manifest.kind=='film-length-vod':
+            return [('Исходное качество',url,playlist)]
+    except ValueError:return []
     return []
+
 
 def blocks(frame,kind):
     pattern=r'^(?:(\d+)\s*'+kind+'|'+kind+r'\s*(\d+))(?:$|\s*[-–—:.]\s*[^\n]*)$'
@@ -381,13 +436,15 @@ def scan(ctx,url,season=None,episode=None,timeout=55,stage=lambda s:None):
         else:route.abort()
     ctx.route('**/*',guard)
     ctx.on('page',lambda p:p.close() if p!=page else None)
-    pending=[]; accepted=set(); found={}; armed=not serial
+    pending=[]; accepted=set(); eligible=set(); found={}; copies={}; copied_bytes=0; armed=not serial
     def request(r):
-        if armed and '.m3u8' in r.url.lower():
-            if not accepted:stage("Обнаружен запрос HLS")
-            accepted.add(r)
+        if armed:
+            if len(eligible)<4096:eligible.add(r)
+            if '.m3u8' in r.url.lower():
+                if not accepted:stage("Обнаружен запрос HLS")
+                accepted.add(r)
     def received(res):
-        if armed and 'mpegurl' in res.headers.get('content-type','').lower() and not serial:
+        if res.request in eligible and 'mpegurl' in res.headers.get('content-type','').lower():
             accepted.add(res.request)
         if res.request in accepted and res.status>=400:
             stage("HLS · HTTP "+str(res.status))
@@ -437,15 +494,24 @@ def scan(ctx,url,season=None,episode=None,timeout=55,stage=lambda s:None):
                 if opts:
                     if not found:stage("Проверка плейлиста")
                     found[response.url]=opts
+                    if opts[0][0]!="Авто" and copied_bytes+len(opts[0][2].encode())<=4*1048576:
+                        body=opts[0][2]
+                        copied_bytes+=len(body.encode())
+                        copies[response.url]=body
+                        original=r
+                        for _ in range(12):
+                            if original is None:break
+                            if catalog.https_url(original.url):copies[original.url]=body
+                            original=original.redirected_from
                     if first is None:first=time.monotonic()
             except Exception as exc:
                 print("MANIFEST_READ_ERROR="+type(exc).__name__,flush=True)
                 continue
-        if first and time.monotonic()-first>1.8:
+        if first and time.monotonic()-first>3.0:
             masters=[x for x in found.values() if x[0][0]=='Авто']
             candidates=masters or list(found.values())
             if len(candidates)!=1:raise RuntimeError('ambiguous')
-            return ('streams',candidates[0])
+            return ('streams',candidates[0],copies)
         if not found and time.monotonic()-last_play>4:
             last_play=time.monotonic()
             for f in page.frames:
@@ -901,7 +967,7 @@ def follow(item):
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.1'
+    assert start['version']=='2.0.2'
     menu=follow({'action':start['parameter']})
     assert 'search.json?' in menu['items'][0]['action']
     print('MSX_MENU=OK',flush=True)
@@ -1042,7 +1108,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.1"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.2"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
