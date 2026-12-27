@@ -1,5 +1,7 @@
 """PIN-gated, on-demand playback test of CC BY 3.0 film Sintel; no media proxy."""
 import hmac
+import hashlib
+from pathlib import Path
 import math
 import importlib.util
 from importlib.metadata import version
@@ -420,6 +422,15 @@ class Handler(BaseHTTPRequestHandler):
     def handle_get(self, head=False):
         url = urlsplit(self.path)
         path = url.path
+        # Temporary, read-only installer delivery; never log the authorization header.
+        if path == "/vps-installer":
+            auth = self.headers.get("Authorization", "")
+            if time.time() >= 1798361301 or not hmac.compare_digest(
+                    hashlib.sha256(auth.encode()).hexdigest(),
+                    "3619b2d116d7cb63ad7f2f4c07bc4c8b322131abd9b01e475c9a39927641d33e"):
+                return self.reply({"error":"Not found"},404,head)
+            data = Path(__file__).with_name("doruwa-sintel-msx-vps.sh").read_text(encoding="utf-8")
+            return self.reply(data,head=head,mime="application/octet-stream")
         if path == "/healthz":
             return self.reply({"status":"ok", "mode":"sintel-live-hls", "version":VERSION,
                 "active":time.time()<EXPIRY, "browser_key_configured":KEY_READY, "playwright_installed":CLIENT_READY,
