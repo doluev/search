@@ -38,7 +38,7 @@ import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit, urljoin, quote
+from urllib.parse import parse_qs, urlsplit, urljoin
 
 import catalog
 import player
@@ -48,7 +48,7 @@ if len(TOKEN) < 20:
     raise SystemExit("Missing access configuration")
 KEY_READY = True
 CLIENT_READY = importlib.util.find_spec("playwright") is not None
-VERSION = "2.0.3"
+VERSION = "2.0.4"
 CONTROL_HLS = "https://demo-public.gvideo.io/videos/2675_w6nGXEimHz4Z6t1j/master.m3u8"
 CONTROL_BUNNY = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8"
 JOB_LOCK = threading.RLock()
@@ -132,20 +132,15 @@ def movie_page(key):
     return page(movie.title,items," · ".join(filter(None,[movie.year,"Выберите качество" if movie.streams else movie.info])))
 
 
-def playback_page(title,label,target,back):
-    plugin="video:plugin:https://msx.benzac.de/plugins/hls.html?url="+quote(target,safe="")
-    return page(title+" · "+label,[
-        tile("Воспроизвести","HLS · компьютер",plugin,layout="0,0,6,3",playerLabel=title),
-        tile("Обычный плеер","Телевизор", "video:"+target,layout="6,0,6,3",playerLabel=title),
-        tile("Выбрать другое качество","",back,layout="0,3,12,2")])
-
 def stream_page(key,index):
     movie=catalog.lookup(key)
     if not movie or not 0<=index<len(movie.streams):
         return page("Поток не найден",[tile("Новый поиск","",search_action())])
     label,_=movie.streams[index]
-    return playback_page(movie.title,label,movie.streams[index][1],
-                         "content:"+protected_url("movie-"+key+".json"))
+    return page(movie.title+" — "+label,[
+        tile("Воспроизвести",label,"video:"+movie.streams[index][1],
+             layout="0,0,12,3",playerLabel=movie.title+" — "+label),
+        tile("Выбрать другое качество","","content:"+protected_url("movie-"+key+".json"),layout="0,3,12,2")])
 
 
 def play_stream(key,index,head=False):
@@ -173,7 +168,7 @@ def worker(job):
             job["copies"]={aliases[url]:body for url,body in copies.items()}
         print("MSX_RESULT",job["data"][0],len(job["data"][1]),"cached_indexes="+str(len(copies)),flush=True)
     except Exception as exc:
-        job['error']=str(exc) if str(exc) in ('ambiguous','page','selection') else type(exc).__name__
+        job['error']=str(exc) if str(exc) in ('ambiguous','page','selection','index_auth','index_missing') else type(exc).__name__
         print("MSX_SELECTION_ERROR",job["error"],flush=True)
     finally:
         with JOB_LOCK:job.update(done=time.monotonic(),running=False)
@@ -215,7 +210,7 @@ def progress(ident):
         return page(title,[tile("Обновить",str(elapsed)+" сек. · "+j["stage"],"content:"+status_url(ident),layout="0,0,12,3")],j["stage"])
     retry=tile("Повторить","",link(key,s,e))
     if 'error' in j:
-        return page(title,[retry],{"ambiguous":"Несколько потоков. Выбрать однозначно не удалось.","selection":"Плеер не показал список или HLS.","page":"Страница недоступна."}.get(j['error'],"Ошибка плеера · "+j['error']))
+        return page(title,[retry],{"ambiguous":"Несколько потоков. Выбрать однозначно не удалось.","selection":"Плеер не показал список или HLS.","page":"Страница недоступна.","index_auth":"CDN отказал в доступе к вложенному HLS (401/403).","index_missing":"Мастер найден, но медиаплейлист не подтверждён."}.get(j['error'],"Ошибка плеера · "+j['error']))
     kind,values=j['data']
     if kind=='streams':
         if time.monotonic()-j['done']>100:return page(title,[retry],"Обновите ссылку")
@@ -258,7 +253,9 @@ def output(op,ident,index,head):
             if not head:j.setdefault('selected',set()).add(index)
             target=protected_url(f"single-{ident}-{index}.m3u8")
             print("MSX_QUALITY",index,flush=True)
-            return playback_page(j['movie'].title,label,target,"content:"+status_url(ident))
+            return page(j['movie'].title+" · "+label,[
+              tile("Воспроизвести",label,"video:"+target,layout="0,0,12,3"),
+              tile("Сменить качество","","content:"+status_url(ident),layout="0,3,12,2")])
         if not head:j.setdefault('selected',set()).add(index)
         return {"url":protected_url(f"single-{ident}-{index}.m3u8")}
 
@@ -358,6 +355,8 @@ END_FILE
 cat > "$stage/player.py" <<'END_FILE'
 """One isolated player page per selection. Never persist signed media URLs."""
 import re,time,ipaddress,socket
+from urllib.request import Request,build_opener,HTTPRedirectHandler,ProxyHandler
+from urllib.error import HTTPError
 from urllib.parse import urlsplit,urljoin
 from types import SimpleNamespace
 import catalog
@@ -415,6 +414,70 @@ def choices(url,raw):
     return []
 
 
+def index_refs(option):
+    """Only variant and referenced rendition playlist URLs, never segment URLs."""
+    label,url,body=option
+    if not body or "#EXT-X-STREAM-INF:" not in body:return []
+    refs=[url]
+    for line in body.splitlines():
+        if line.startswith("#EXT-X-MEDIA:"):
+            m=re.search(r'(?:^|[:,])URI="([^"]+)"',line)
+            if m and m[1] not in refs:refs.append(m[1])
+    return refs
+
+def ready_options(found,copies):
+    masters=[opts for opts in found.values() if opts[0][0]=='Авто']
+    if not masters:
+        media=list(found.values())
+        return media[0] if len(media)==1 else []
+    candidates=[]
+    for opts in masters:
+        ready=[v for v in opts[1:] if all(u in copies for u in index_refs(v))]
+        if ready:
+            # Adaptive master may choose any child; expose it only when every advertised child is verified.
+            auto_urls=set()
+            for line in opts[0][2].splitlines():
+                if line and not line.startswith('#'):auto_urls.add(line)
+                elif line.startswith(('#EXT-X-MEDIA:', '#EXT-X-I-FRAME-STREAM-INF:')):
+                    match=re.search(r'(?:^|[:,])URI="([^"]+)"',line)
+                    if match:auto_urls.add(match[1])
+            if len(ready)==len(opts)-1 and auto_urls and auto_urls.issubset(copies):
+                ready=[opts[0]]+ready
+            candidates.append(ready)
+    return candidates[0] if len(candidates)==1 else []
+
+class PublicRedirect(HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        if not public(newurl):raise HTTPError(newurl,403,"Redirect not public",headers,fp)
+        return super().redirect_request(req,fp,code,msg,headers,newurl)
+
+def public_media_index(url):
+    """Validate a declared variant with normal unauthenticated HTTPS; never copy cookies,
+    credentials, authorization headers or media bytes. Inspect only playlist metadata."""
+    if not public(url):return None,"not_public"
+    opener=build_opener(ProxyHandler({}),PublicRedirect())
+    try:
+        req=Request(url,headers={"Accept":"application/vnd.apple.mpegurl,application/x-mpegURL,text/plain,*/*;q=0.1",
+                                 "User-Agent":"Mozilla/5.0"})
+        with opener.open(req,timeout=4) as response:
+            effective=response.geturl()
+            if not public(effective):return None,"not_public"
+            mime=response.headers.get_content_type().lower()
+            if mime.startswith("video/") or (mime.startswith("audio/") and "mpegurl" not in mime):
+                return None,"not_index"
+            prefix=response.read(10)
+            if not prefix.startswith((b"#EXTM3U",b"\xef\xbb\xbf#EXTM3U")):
+                return None,"not_index"
+            raw=prefix+response.read(1048577-len(prefix))
+        opts=choices(effective,raw)
+        if opts and opts[0][0]!="Авто":return (effective,opts[0][2]),"200"
+        return None,"not_media_index"
+    except HTTPError as exc:
+        return None,str(exc.code)
+    except Exception as exc:
+        return None,type(exc).__name__
+
+
 def blocks(frame,kind):
     pattern=r'^(?:(\d+)\s*'+kind+'|'+kind+r'\s*(\d+))(?:$|\s*[-–—:.]\s*[^\n]*)$'
     loc=frame.locator('pjsdiv[fid]:visible')
@@ -424,7 +487,7 @@ def blocks(frame,kind):
         if m:result[int(m[1] or m[2])]=loc.nth(i)
     return result
 
-def scan(ctx,url,season=None,episode=None,timeout=55,stage=lambda s:None):
+def scan(ctx,url,season=None,episode=None,timeout=75,stage=lambda s:None):
     if not url or catalog.film_url(url)!=url:raise ValueError('page')
     serial='/serial/' in url
     page=ctx.new_page()
@@ -439,7 +502,7 @@ def scan(ctx,url,season=None,episode=None,timeout=55,stage=lambda s:None):
         else:route.abort()
     ctx.route('**/*',guard)
     ctx.on('page',lambda p:p.close() if p!=page else None)
-    pending=[]; accepted=set(); eligible=set(); found={}; copies={}; copied_bytes=0; armed=not serial
+    pending=[]; accepted=set(); eligible=set(); found={}; copies={}; copied_bytes=0; tried=set(); denied=set(); armed=not serial
     def request(r):
         if armed:
             if len(eligible)<4096:eligible.add(r)
@@ -460,7 +523,7 @@ def scan(ctx,url,season=None,episode=None,timeout=55,stage=lambda s:None):
     resp=page.goto(url,wait_until='domcontentloaded',timeout=20000)
     if not resp or not resp.ok or catalog.film_url(page.url)!=url:raise RuntimeError('page')
     stage("Поиск плеера")
-    selected=False;watch=False;last_play=0;first=None; fallback=False
+    selected=False;watch=False;last_play=0;play_attempts=0;first=None; fallback=False
     while time.monotonic()-started<timeout:
         page.wait_for_timeout(250)
         if not watch:
@@ -506,25 +569,59 @@ def scan(ctx,url,season=None,episode=None,timeout=55,stage=lambda s:None):
                             if original is None:break
                             if catalog.https_url(original.url):copies[original.url]=body
                             original=original.redirected_from
-                    if first is None:first=time.monotonic()
+                    if first is None:
+                        first=time.monotonic()
+                        if opts[0][0]=="Авто":stage("Мастер получен. Ожидаем вложенный плейлист")
+                    if opts[0][0]!="Авто":stage("Медиа-плейлист получен")
             except Exception as exc:
                 print("MANIFEST_READ_ERROR="+type(exc).__name__,flush=True)
                 continue
-        if first and time.monotonic()-first>3.0:
-            masters=[x for x in found.values() if x[0][0]=='Авто']
-            candidates=masters or list(found.values())
-            if len(candidates)!=1:raise RuntimeError('ambiguous')
-            return ('streams',candidates[0],copies)
-        if not found and time.monotonic()-last_play>4:
+        if first is not None and time.monotonic()-first>=3.0:
+            masters=[opts for opts in found.values() if opts[0][0]=='Авто']
+            ready=ready_options(found,copies)
+            # Check only advertised indexes by ordinary unauthenticated requests. A denial is not bypassed.
+            todo=list(dict.fromkeys(u for opts in masters for v in opts[1:] for u in index_refs(v)
+                                    if u not in copies and u not in tried))
+            if todo and len(tried)<8 and time.monotonic()-first>=5.0 and time.monotonic()-started<timeout-5:
+                target=todo[0];tried.add(target)
+                stage("Проверяем вложенный плейлист")
+                index,status=public_media_index(target)
+                print("HLS_INDEX_CHECK",status,flush=True)
+                if status in ("401","403"):denied.add(target)
+                if index:
+                    effective,body=index
+                    if copied_bytes+len(body.encode())<=4*1048576:
+                        copied_bytes+=len(body.encode())
+                        copies[target]=body
+                        copies[effective]=body
+                        stage("Медиа-плейлист подтверждён")
+                ready=ready_options(found,copies)
+                todo=[u for u in todo if u not in copies and u not in tried]
+            if ready and (not todo or len(tried)>=8 or time.monotonic()-first>=16.0):
+                return ('streams',ready,copies)
+        # A Master response is not a reason to stop the ordinary player from starting.
+        if play_attempts<5 and time.monotonic()-last_play>5:
             last_play=time.monotonic()
+            playing=False
             for f in page.frames:
-                if click_exact(f,('Play','Воспроизвести','Play video','Смотреть')):
-                    stage("Ожидание HLS")
-                    break
-                btn=f.locator('.vjs-big-play-button:visible,.plyr__control--overlaid:visible,button[aria-label="Play"]:visible,.jw-icon-playback:visible,video[controls]:visible')
-                if btn.count()==1:
-                    try:btn.click(timeout=900);break
-                    except Exception:pass
+                try:
+                    if f.evaluate("() => Array.from(document.querySelectorAll('video')).some(v=>!v.paused&&!v.ended)"):
+                        playing=True;break
+                except Exception:pass
+            if not playing:
+                for f in page.frames:
+                    if click_exact(f,('Play','Воспроизвести','Play video')):
+                        play_attempts+=1
+                        stage("Ожидание HLS")
+                        break
+                    btn=f.locator('.vjs-big-play-button:visible,.plyr__control--overlaid:visible,button[aria-label="Play"]:visible,.jw-icon-playback:visible,video[controls]:visible')
+                    if btn.count()==1:
+                        try:
+                            btn.click(timeout=900)
+                            play_attempts+=1
+                            stage("Ожидание HLS")
+                            break
+                        except Exception:pass
         if not serial and not fallback and not found and time.monotonic()-started>6:
             # Static fallback for literal iframe manifests, never for a different episode.
             fallback=True
@@ -537,6 +634,10 @@ def scan(ctx,url,season=None,episode=None,timeout=55,stage=lambda s:None):
                     if public(target):
                         try:f.evaluate("url=>fetch(url,{signal:AbortSignal.timeout(3500)}).then(r=>r.text()).catch(()=>null)",target)
                         except Exception:pass
+    ready=ready_options(found,copies)
+    if ready:return ('streams',ready,copies)
+    if denied:raise RuntimeError('index_auth')
+    if any(opts[0][0]=='Авто' for opts in found.values()):raise RuntimeError('index_missing')
     print("PLAYER_TIMEOUT", "armed="+str(armed), "season_selected="+str(selected), "requests="+str(len(accepted)), "found="+str(len(found)),flush=True)
     raise TimeoutError('selection')
 
@@ -970,7 +1071,7 @@ def follow(item):
     return get(action[8:])
 def check():
     start=get(base+'/msx/start.json')
-    assert start['version']=='2.0.3'
+    assert start['version']=='2.0.4'
     menu=follow({'action':start['parameter']})
     assert 'search.json?' in menu['items'][0]['action']
     print('MSX_MENU=OK',flush=True)
@@ -989,10 +1090,8 @@ def check():
         print('HLS_FAIL='+page.get('hint','unknown'))
         return
     selected=follow(page['items'][min(len(page['items'])-1,1)])
-    action=selected['items'][0]['action']
-    assert action.startswith('video:plugin:https://msx.benzac.de/plugins/hls.html?url=')
-    target=urllib.parse.parse_qs(urllib.parse.urlsplit(action.removeprefix('video:plugin:')).query)['url'][0]
-    assert selected['items'][1]['action']=='video:'+target
+    assert selected['items'][0]['action'].startswith('video:https://')
+    target=selected['items'][0]['action'][6:]
     if target.startswith(base+'/') and target.endswith('.m3u8'):
         with urllib.request.urlopen('http://127.0.0.1:18081'+target[len(base):],timeout=5) as r:
             assert r.read(7)==b'#EXTM3U'
@@ -1113,7 +1212,7 @@ NG
 nginx -t
 systemctl reload nginx
 sleep 1
-curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.3"'
+curl -fsS --max-time 6 --connect-to "$host:9444:127.0.0.1:9444" "https://$host:9444/msx/start.json" | python3 -c 'import json,sys;assert json.load(sys.stdin)["version"]=="2.0.4"'
 systemctl is-active --quiet doruwa-msx
 trap - ERR
 systemctl stop doruwa-sintel-msx-test 2>/dev/null || true
