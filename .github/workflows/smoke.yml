@@ -1,0 +1,220 @@
+name: VPS smoke test
+on:
+  push:
+    branches: [vps-v2]
+  workflow_dispatch:
+concurrency:
+  group: native-smoke-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install -r requirements.txt
+      - name: Multi-user isolation and queue
+        run: PYTHONPATH=. python tests/multiuser.py
+      - name: Cache lifecycle and database readiness
+        run: PYTHONPATH=. python tests/reliability.py
+      - name: MSX JSON structure and device diagnostics
+        run: PYTHONPATH=. python tests/msx_contract.py
+      - name: Series navigation and isolation
+        run: PYTHONPATH=. python tests/series_navigation.py
+      - name: Published series metadata probe
+        run: PYTHONPATH=. python tests/series_probe.py
+      - name: Personal favorites and access control
+        run: PYTHONPATH=. python tests/favorites.py
+      - name: Watchlist and release recommendations
+        run: PYTHONPATH=. python tests/watchlist.py
+      - name: Playback event history and local resume
+        run: PYTHONPATH=. python tests/history.py
+      - name: MSX home and start object
+        run: PYTHONPATH=. python tests/home.py
+      - name: TV pairing and device authorization
+        run: PYTHONPATH=. python tests/pairing.py
+      - name: Telegram admin commands and mocked Bot API
+        run: PYTHONPATH=. python tests/telegram_bot.py
+      - name: Catalog settings and live reload
+        run: PYTHONPATH=. python tests/catalog_settings.py
+      - name: Syntax, health, cache and search
+        run: |
+          python -m py_compile server.py
+          python - <<'PY'
+          import os, tempfile
+          from unittest.mock import patch, Mock
+          with tempfile.TemporaryDirectory() as d:
+              os.environ['CACHE_DB'] = d + '/test.sqlite3'
+              os.environ['MSX_API_TOKEN'] = 'test-only'
+              import server
+              client = server.app.test_client()
+              assert client.get('/health').status_code == 200
+              assert client.get('/input?input=test').status_code == 401
+              assert client.get('/status.json').status_code == 401
+              diagnostic = client.get('/status.json', query_string={'token':'test-only'})
+              assert diagnostic.status_code == 200
+              assert diagnostic.json['http']['http_4xx'] >= 2
+              assert diagnostic.json['browser_job_limit'] >= 1
+              assert 'cache_records_by_stored_status' in diagnostic.json
+              print('PROTECTED DIAGNOSTICS: PASS')
+              fixture = '<ul class="items with_spacer"><li class="item"><div class="title"><a href="/film">Sample</a></div><div class="year">2020</div><div class="rating">7.5</div></li></ul>'
+              response = Mock(text=fixture)
+              with patch('server.requests.get', return_value=response):
+                  first = client.get('/input', query_string={'input':'first','token':'test-only'})
+                  second = client.get('/input', query_string={'input':'second','token':'test-only'})
+              assert first.status_code == second.status_code == 200
+              a = first.json['items'][0]['action']
+              b = second.json['items'][0]['action']
+              assert a != b
+              first_id = int(a.split('/search/')[1].split('.')[0])
+              assert server.cache_get(first_id)['search_rating'] == '7.5'
+              with patch('server.requests.get', return_value=Mock(text='<h1>Sample</h1>')), patch('server.start_async_parsing'):
+                  detail = client.get('/search/%d.json' % first_id, query_string={'token':'test-only'})
+              assert detail.status_code == 200
+              assert any('Рейтинг: 7.5' in i.get('title','') for i in detail.json['pages'][0]['items'])
+              print('RATING CACHE FALLBACK: PASS')
+              import sqlite3
+              old_db = d + '/legacy.sqlite3'
+              with sqlite3.connect(old_db) as db:
+                  db.execute('CREATE TABLE movies (id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, expires REAL NOT NULL, status TEXT, data TEXT, updated REAL)')
+              with patch.object(server, 'DB_PATH', old_db):
+                  migrated_id = server.cache_movie('https://example.org/film', '8.7')
+                  assert server.cache_get(migrated_id)['search_rating'] == '8.7'
+              print('SQLITE LEGACY MIGRATION: PASS')
+              print('Health, token, fixture parsing and independent cache: PASS')
+              live = client.get('/input', query_string={'input':'Гамлет','token':'test-only'})
+              print('Live metadata search HTTP:', live.status_code)
+              assert live.status_code == 200, 'Live source request failed'
+              items = [i for i in live.json.get('items', []) if '/search/' in i.get('action','')]
+              print('Live result count:', len(items))
+              for item in items[:5]:
+                  print(item.get('title'), item.get('titleFooter'))
+              assert items, 'No matching HTML results'
+          PY
+
+      - name: Live film metadata details
+        run: |
+          python - <<'PY'
+          import os, tempfile, json
+          from unittest.mock import patch
+          from urllib.parse import urlsplit
+          with tempfile.TemporaryDirectory() as d:
+              os.environ['CACHE_DB'] = d + '/test.sqlite3'
+              import server
+              client = server.app.test_client()
+              result = client.get('/input', query_string={'input':'Гамлет'})
+              assert result.status_code == 200
+              items = [i for i in result.json.get('items', []) if '/search/' in i.get('action','')]
+              assert items, 'No search results'
+              for item in items[:3]:
+                  path = urlsplit(item['action'].removeprefix('content:')).path
+                  with patch('server.start_async_parsing'):
+                      response = client.get(path)
+                  assert response.status_code == 200, response.status_code
+                  body = response.json
+                  assert body['type'] == 'pages'
+                  page = body['pages'][0]
+                  card = page['items'][0]
+                  assert card['headline'] != 'Без названия'
+                  movie_id = int(path.split('/search/')[1].split('.')[0])
+                  expected = server.cache_get(movie_id)['search_rating']
+                  assert expected, 'Expected search rating for selected fixture'
+                  assert any('Рейтинг: ' + expected in i.get('title','') for i in page['items']), expected
+                  print('LIVE RATING MATCH:', expected)
+                  print('DETAIL:', json.dumps({'title':card['headline'], 'metadata':page['headline'], 'genre':card['titleHeader'], 'rating':card['title'], 'description_length':len(next((i.get('text','') for i in page['items'] if i.get('type')=='space'),'')), 'poster_present':'placeholder' not in card['image']}, ensure_ascii=False))
+          PY
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - name: Chromium sandbox and synthetic HLS response
+        run: |
+          python - <<'PY'
+          import os, tempfile, threading, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from playwright.sync_api import sync_playwright
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  if self.path == '/master.m3u8':
+                      body = b'#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-ENDLIST\n'
+                      mime = 'application/vnd.apple.mpegurl'
+                  else:
+                      body = b'<html><head><title>Local test</title></head><body><script>fetch("/master.m3u8")</script></body></html>'
+                      mime = 'text/html'
+                  self.send_response(200)
+                  self.send_header('Content-Type', mime)
+                  self.end_headers()
+                  self.wfile.write(body)
+          with sync_playwright() as p:
+              browser = p.chromium.launch(headless=True, chromium_sandbox=True, args=['--disable-dev-shm-usage','--disable-gpu'])
+              page = browser.new_page()
+              page.set_content('<title>Sandbox OK</title>')
+              assert page.title() == 'Sandbox OK'
+              browser.close()
+          print('CHROMIUM SANDBOX: PASS')
+          with tempfile.TemporaryDirectory() as d:
+              os.environ['CACHE_DB'] = d + '/test.sqlite3'
+              import server
+              httpd = ThreadingHTTPServer(('127.0.0.1',0), Handler)
+              threading.Thread(target=httpd.serve_forever, daemon=True).start()
+              try:
+                  base = 'http://127.0.0.1:' + str(httpd.server_port)
+                  movie_id = server.cache_movie(base + '/')
+                  client = server.app.test_client()
+                  result = client.get('/video.json', query_string={'id':movie_id})
+                  assert result.status_code == 200
+                  for i in range(60):
+                      entry = server.cache_get(movie_id)
+                      if entry['status'] in ('completed','failed'):
+                          break
+                      time.sleep(0.5)
+                  assert entry['status'] == 'completed', entry['status']
+                  result = client.get('/video.json', query_string={'id':movie_id})
+                  assert result.status_code == 200
+                  assert result.json['items'][0]['action'] == 'video:' + base + '/master.m3u8'
+                  print('LOCAL HLS DETECTION, SQLITE AND MSX VIDEO JSON: PASS')
+                  print('Synthetic manifest only; no actual video playback tested.')
+              finally:
+                  httpd.shutdown()
+                  httpd.server_close()
+          PY
+
+      - name: Install FFmpeg for local HLS decoding
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: End-to-end HLS decoding of generated media
+        run: PYTHONPATH=. python tests/hls_e2e.py
+      - name: Gunicorn HTTP deployment smoke test
+        run: |
+          set -eu
+          export BASE_URL=http://127.0.0.1:8765
+          export MSX_API_TOKEN=ci-only
+          export CACHE_DB="$RUNNER_TEMP/gunicorn-smoke.sqlite3"
+          gunicorn server:app --workers 1 --threads 4 --worker-class gthread --timeout 90 --bind 127.0.0.1:8765 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          python - <<'PY'
+          import time, requests
+          base = 'http://127.0.0.1:8765'
+          for i in range(30):
+              try:
+                  r = requests.get(base + '/health', timeout=2)
+                  if r.status_code == 200:
+                      break
+              except requests.RequestException:
+                  pass
+              time.sleep(0.5)
+          else:
+              raise RuntimeError('Gunicorn did not become ready')
+          assert r.json()['status'] == 'ok'
+          assert requests.get(base + '/', timeout=3).status_code == 401
+          r = requests.get(base + '/', params={'token':'ci-only'}, timeout=3)
+          assert r.status_code == 200 and r.json()['status'] == 'running'
+          r = requests.get(base + '/input', params={'token':'ci-only','input':'Гамлет'}, timeout=20)
+          assert r.status_code == 200
+          items = [i for i in r.json()['items'] if '/search/' in i.get('action','')]
+          assert items and all(i['action'].startswith('content:' + base + '/') for i in items)
+          print('GUNICORN HTTP, AUTH, BASE_URL AND LIVE SEARCH: PASS')
+          PY

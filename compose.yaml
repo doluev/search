@@ -1,0 +1,49 @@
+services:
+  msx:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5000:5000"
+    environment:
+      BASE_URL: "${BASE_URL:?Set BASE_URL in .env}"
+      MSX_API_TOKEN: "${MSX_API_TOKEN:?Set MSX_API_TOKEN in .env}"
+      CACHE_DB: /data/cache.sqlite3
+      TMDB_READ_TOKEN: "${TMDB_READ_TOKEN:-}"
+      MAX_BROWSER_JOBS: "${MAX_BROWSER_JOBS:-1}"
+      MAX_PENDING_JOBS: "${MAX_PENDING_JOBS:-4}"
+      MAX_USER_JOBS: "${MAX_USER_JOBS:-2}"
+      USER_REQUEST_LIMIT: "${USER_REQUEST_LIMIT:-60}"
+    volumes:
+      - msx-data:/data
+    shm_size: 256m
+    security_opt:
+      - seccomp=./seccomp_profile.json
+    mem_limit: 2g
+    pids_limit: 256
+  bot:
+    build: .
+    init: true
+    restart: unless-stopped
+    command: ["python", "bot.py"]
+    depends_on:
+      msx:
+        condition: service_healthy
+    environment:
+      MSX_API_TOKEN: "${MSX_API_TOKEN:?Set MSX_API_TOKEN in .env}"
+      CACHE_DB: /data/cache.sqlite3
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_ADMIN_IDS: "${TELEGRAM_ADMIN_IDS:-}"
+      MSX_HEALTH_URL: http://msx:5000/health
+    volumes:
+      - msx-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,time; assert time.time()-os.path.getmtime('/tmp/msx-bot-heartbeat') < 120"]
+      interval: 15s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    mem_limit: 128m
+    pids_limit: 64
+volumes:
+  msx-data:

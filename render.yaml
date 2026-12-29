@@ -6,7 +6,7 @@ services:
     buildCommand: |
       pip install --no-cache-dir -r requirements.txt
       playwright install chromium
-    startCommand: gunicorn server:app --workers=2 --threads=4 --worker-class=gthread --bind 0.0.0.0:$PORT
+    startCommand: gunicorn server:app --workers=1 --threads=4 --timeout=90 --access-logfile /dev/null --worker-class=gthread --bind 0.0.0.0:$PORT
     envVars:
       - key: PYTHON_VERSION
         value: 3.11.9
